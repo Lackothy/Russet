@@ -1,3 +1,4 @@
+// Modified for Russet: the maps load only for the shaders on or being switched on (Shade.wanted).
 /* Copyright 2026 mcopt-shade contributors.
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -27,10 +28,10 @@ public final class ShadePbr {
 	private static Atlas pending, current;
 	private static long normal, specular;
 	private static boolean attempted;
-	private static boolean enabled() { return Shade.ENABLED && ShadeConfig.HDR && Live.b("mcopt.shade.pbr", true); }
+	private static boolean enabled() { return Shade.INSTALLED && ShadeConfig.HDR && Live.b("mcopt.shade.pbr", true); }
 
 	public static void atlasUploaded(TextureAtlas atlas) {
-		if (!Shade.ENABLED || !atlas.location().getPath().endsWith("atlas/blocks.png")) return;
+		if (!Shade.wanted() || !atlas.location().getPath().endsWith("atlas/blocks.png")) return;
 		AtlasDoubleAtlasAccess a = (AtlasDoubleAtlasAccess) atlas;
 		List<Sprite> sprites = new ArrayList<>();
 		for (var s : a.mcopt$adSprites()) {

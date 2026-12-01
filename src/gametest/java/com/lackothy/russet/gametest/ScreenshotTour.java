@@ -1,5 +1,6 @@
 package com.lackothy.russet.gametest;
 
+import com.lackothy.russet.fabulous.DynamicLights;
 import com.lackothy.russet.loading.Ending;
 import com.lackothy.russet.loading.Loader;
 import com.lackothy.russet.loading.Rehearsal;
@@ -29,7 +30,6 @@ import mcopt.metal.Switch;
 import mcopt.metal.lod.Lod;
 import mcopt.metal.lod.LodConfig;
 import mcopt.metal.shade.Shade;
-import mcopt.metal.shade.ShadeSettingsScreen;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
@@ -53,9 +53,13 @@ import java.lang.reflect.Field;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 public final class ScreenshotTour implements FabricClientGameTest {
@@ -65,63 +69,153 @@ public final class ScreenshotTour implements FabricClientGameTest {
     private static final int CONTROL = 0x40;
     private static final int SHIFT = 0x01;
 
+    enum Step {
+        LOADING("loading"),
+        MENUS("menus"),
+        EFFECTS("effects"),
+        VIDEO("video"),
+        MODS("mods"),
+        WEATHER("weather"),
+        PACK("pack"),
+        UNDERGROUND("underground"),
+        ATTACK("attack"),
+        FAR("far"),
+        RENDER_SCALE("render-scale"),
+        TITLES("titles");
+
+        static final Set<Step> FLAT = EnumSet.of(EFFECTS, VIDEO, MODS, WEATHER);
+        static final Set<Step> NORMAL = EnumSet.of(UNDERGROUND, ATTACK, FAR, RENDER_SCALE);
+
+        final String id;
+
+        Step(String id) {
+            this.id = id;
+        }
+    }
+
+    private static final Map<String, BiConsumer<ClientGameTestContext, Path>> SCENES = Map.of(
+        "frames", ScreenTiming::run,
+        "look", LookScene::run,
+        "leaves", (context, out) -> LeafBench.run(context),
+        "water", (context, out) -> WaterBench.run(context),
+        "far-bench", (context, out) -> FarBench.run(context));
+
     @Override
     public void runTest(ClientGameTestContext context) {
         size(context, 854, 480, Integer.getInteger("russet.guiScale", 0));
-        if (Boolean.getBoolean("russet.tour.frames")) {
-            ScreenTiming.run(context, OUT);
-            context.setScreen(TitleScreen::new);
-            return;
+        List<String> asked = new ArrayList<>(Arrays.stream(System.getProperty("russet.tour", "").split(","))
+            .map(String::trim).filter(name -> !name.isEmpty()).toList());
+        for (String old : new String[] {"frames", "look", "leaves", "water"}) {
+            if (Boolean.getBoolean("russet.tour." + old)) asked.add(old);
         }
-        if (Boolean.getBoolean("russet.tour.farOnly")) {
-            int distance = context.computeOnClient(mc -> mc.options.renderDistance().get());
-            context.runOnClient(mc -> mc.options.renderDistance().set(4));
-            try (TestSingleplayerContext world = context.worldBuilder()
-                .adjustSettings(settings -> settings.setWorldType(settings.getNormalPresetList().getFirst())).create()) {
-                world.getConnection().waitForChunksRender();
-                farTerrain(context, world);
+        if (Boolean.getBoolean("russet.tour.far")) asked.add("far-bench");
+        if (Boolean.getBoolean("russet.tour.farOnly")) asked.add(Step.FAR.id);
+        long start = System.nanoTime();
+        Optional<String> scene = asked.stream().filter(SCENES::containsKey).findFirst();
+        if (scene.isPresent()) {
+            if (asked.size() > 1) {
+                throw new AssertionError("The " + scene.get() + " scene runs alone, not with " + asked);
             }
-            context.runOnClient(mc -> mc.options.renderDistance().set(distance));
+            step(scene.get(), () -> SCENES.get(scene.get()).accept(context, OUT));
             context.setScreen(TitleScreen::new);
             return;
         }
-        if (Boolean.getBoolean("russet.tour.leaves")) {
-            LeafBench.run(context);
-            context.setScreen(TitleScreen::new);
-            return;
-        }
-        if (Boolean.getBoolean("russet.tour.far")) {
-            FarBench.run(context);
-            context.setScreen(TitleScreen::new);
-            return;
+        Set<Step> steps = steps(asked);
+        if (!asked.isEmpty()) {
+            runnable(context, steps);
         }
 
         System.setProperty("russet.sceneHour", "15");
-        loadingScreens(context);
-        openVideo(context, "Video");
-        shot(context, "video-from-title");
-        menus(context);
-
-        try (TestSingleplayerContext world = context.worldBuilder().create()) {
-            world.getServer().runCommand("time set noon");
-            world.getConnection().waitForChunksRender();
-            effectParticles(context, world);
-            context.getInput().pressKey(InputConstants.KEY_ESCAPE);
-            context.waitTicks(SETTLE);
-            shot(context, "pause-over-world");
-            videoSettings(context);
-            otherMods(context);
-            weather(context, world);
+        if (steps.contains(Step.LOADING)) {
+            step(Step.LOADING.id, () -> loadingScreens(context));
         }
-        packSwitch(context);
-        underground(context);
-
-        for (int[] window : new int[][] {{756, 490}, {640, 480}}) {
-            size(context, window[0], window[1], 2);
-            title(context, "title-" + (window[0] / 2) + "x" + (window[1] / 2));
+        if (steps.contains(Step.MENUS)) {
+            step(Step.MENUS.id, () -> {
+                openVideo(context, "Video");
+                shot(context, "video-from-title");
+                menus(context);
+            });
+        }
+        if (steps.stream().anyMatch(Step.FLAT::contains)) {
+            try (TestSingleplayerContext world = context.worldBuilder().create()) {
+                world.getServer().runCommand("time set noon");
+                world.getConnection().waitForChunksRender();
+                if (steps.contains(Step.EFFECTS)) {
+                    step(Step.EFFECTS.id, () -> effectParticles(context, world));
+                }
+                if (steps.contains(Step.VIDEO)) {
+                    step(Step.VIDEO.id, () -> {
+                        context.getInput().pressKey(InputConstants.KEY_ESCAPE);
+                        context.waitTicks(SETTLE);
+                        shot(context, "pause-over-world");
+                        videoSettings(context);
+                    });
+                }
+                if (steps.contains(Step.MODS)) {
+                    step(Step.MODS.id, () -> otherMods(context));
+                }
+                if (steps.contains(Step.WEATHER)) {
+                    step(Step.WEATHER.id, () -> weather(context, world));
+                }
+            }
+        }
+        if (steps.contains(Step.PACK)) {
+            step(Step.PACK.id, () -> packSwitch(context));
+        }
+        if (steps.stream().anyMatch(Step.NORMAL::contains)) {
+            normalWorld(context, steps);
+        }
+        if (steps.contains(Step.TITLES)) {
+            step(Step.TITLES.id, () -> {
+                for (int[] window : new int[][] {{756, 490}, {640, 480}}) {
+                    size(context, window[0], window[1], 2);
+                    title(context, "title-" + (window[0] / 2) + "x" + (window[1] / 2));
+                }
+            });
         }
         System.clearProperty("russet.sceneHour");
+        System.out.println("[Russet tour] " + (asked.isEmpty() ? "all steps" : String.join(", ", asked)) + ": " + seconds(start) + " s in all");
         context.setScreen(TitleScreen::new);
+    }
+
+    private static Set<Step> steps(List<String> asked) {
+        if (asked.isEmpty()) {
+            return EnumSet.allOf(Step.class);
+        }
+        Set<Step> steps = EnumSet.noneOf(Step.class);
+        for (String name : asked) {
+            Step step = Arrays.stream(Step.values()).filter(s -> s.id.equals(name)).findFirst().orElseThrow(() -> new AssertionError(
+                "No tour step called " + name + ". Steps: " + Arrays.stream(Step.values()).map(s -> s.id).toList()
+                    + "; scenes, each alone: " + SCENES.keySet().stream().sorted().toList()));
+            steps.add(step);
+        }
+        return steps;
+    }
+
+    private static void runnable(ClientGameTestContext context, Set<Step> steps) {
+        List<String> why = new ArrayList<>();
+        if (steps.contains(Step.FAR) && !LodConfig.LIVE) {
+            why.add("far needs -Pmetal, without the shaders on at start or Distant Horizons");
+        }
+        if (steps.contains(Step.RENDER_SCALE) && (!Switch.ON || context.computeOnClient(mc -> Shade.on()))) {
+            why.add("render-scale needs -Pmetal without the shaders");
+        }
+        if (steps.contains(Step.MODS) && context.computeOnClient(mc -> GraphicsMods.groups().isEmpty())) {
+            why.add("mods needs -PextraMods with Mod Menu and a graphics mod (Entity Culling, More Culling, Cloth Config)");
+        }
+        if (!why.isEmpty()) {
+            throw new AssertionError(String.join("; ", why));
+        }
+    }
+
+    private static void step(String name, Runnable run) {
+        long start = System.nanoTime();
+        run.run();
+        System.out.println("[Russet tour] " + name + ": " + seconds(start) + " s");
+    }
+
+    private static long seconds(long since) {
+        return Math.round((System.nanoTime() - since) / 1e9);
     }
 
     private static void effectParticles(ClientGameTestContext context, TestSingleplayerContext world) {
@@ -175,7 +269,7 @@ public final class ScreenshotTour implements FabricClientGameTest {
         context.runOnClient(mc -> mc.options.graphicsPreset().set(before));
     }
 
-    private static void underground(ClientGameTestContext context) {
+    private static void normalWorld(ClientGameTestContext context, Set<Step> steps) {
         int distance = context.computeOnClient(mc -> mc.options.renderDistance().get());
         context.runOnClient(mc -> mc.options.renderDistance().set(4));
         try (TestSingleplayerContext world = context.worldBuilder()
@@ -188,84 +282,100 @@ public final class ScreenshotTour implements FabricClientGameTest {
             world.getServer().runCommand("execute as @p at @s run summon item ~ ~ ~4 "
                 + "{Item:{id:\"minecraft:glowstone_dust\",count:1},PickupDelay:32767}");
             world.getConnection().waitForChunksRender();
-            for (GraphicsPreset preset : new GraphicsPreset[] {GraphicsPreset.FANCY, GraphicsPreset.FABULOUS}) {
-                context.runOnClient(mc -> {
-                    mc.options.graphicsPreset().set(preset);
-                    mc.options.renderDistance().set(4);
-                });
-                context.waitTicks(60);
-                world.getConnection().waitForChunksRender();
-                shot(context, "underground-" + preset.getSerializedName());
-                int light = context.computeOnClient(mc -> LightCoordsUtil.block(LightCoordsUtil.getLightCoords(mc.level, mc.player.blockPosition())));
-                String particles = context.computeOnClient(mc -> mc.particleEngine.countParticles());
-                boolean fabulous = preset == GraphicsPreset.FABULOUS;
-                if (fabulous ? light < 12 : light != 0) {
-                    throw new AssertionError("Block light at the player's feet with " + preset + " was " + light);
-                }
-                if (fabulous && "0".equals(particles)) {
-                    throw new AssertionError("No cave dust with Fabulous");
-                }
-                boolean fine = context.computeOnClient(mc -> BlockPos.betweenClosedStream(mc.player.blockPosition().offset(-3, 0, -3),
-                    mc.player.blockPosition().offset(3, 0, 3)).anyMatch(pos -> (LightCoordsUtil.getLightCoords(mc.level, pos) & 15) != 0));
-                if (fabulous && !fine) {
-                    throw new AssertionError("Dynamic lights at Smooth lit no block in sixteenths of a level");
-                }
-                if (fabulous) {
-                    context.runOnClient(mc -> VideoOptions.LIGHT_SMOOTHNESS.set(16));
-                    context.waitTicks(3);
-                    boolean whole = context.computeOnClient(mc -> BlockPos.betweenClosedStream(mc.player.blockPosition().offset(-3, 0, -3),
-                        mc.player.blockPosition().offset(3, 0, 3)).allMatch(pos -> (LightCoordsUtil.getLightCoords(mc.level, pos) & 15) == 0));
-                    context.runOnClient(mc -> VideoOptions.LIGHT_SMOOTHNESS.set(VideoOptions.LIGHT_SMOOTHNESS.initial()));
-                    if (!whole) {
-                        throw new AssertionError("Dynamic lights at Smoothness Off lit a block in sixteenths of a level");
-                    }
-                    double gamma = context.computeOnClient(mc -> mc.options.gamma().get());
-                    context.runOnClient(mc -> fullBright(mc, 15.0));
-                    context.waitTicks(40);
-                    int seeing = context.computeOnClient(mc -> LightCoordsUtil.block(LightCoordsUtil.getLightCoords(mc.level, mc.player.blockPosition())));
-                    context.runOnClient(mc -> fullBright(mc, gamma));
-                    context.waitTicks(5);
-                    int after = context.computeOnClient(mc -> LightCoordsUtil.block(LightCoordsUtil.getLightCoords(mc.level, mc.player.blockPosition())));
-                    world.getServer().runCommand("gamemode spectator @p");
-                    world.getServer().runCommand("time set noon");
-                    world.getServer().runCommand("execute as @p at @s run tp @s ~ 200 ~");
-                    context.waitTicks(40);
-                    int noon = context.computeOnClient(mc -> LightCoordsUtil.block(LightCoordsUtil.getLightCoords(mc.level, mc.player.blockPosition())));
-                    world.getServer().runCommand("execute as @p at @s run tp @s ~ -45 ~");
-                    world.getServer().runCommand("gamemode creative @p");
-                    context.waitTicks(5);
-                    if (seeing != 0 || after < 12 || noon != 0) {
-                        throw new AssertionError("Block light at the player's feet should be 0 under full bright, 12+ after it and 0 in "
-                            + "the open at noon, not " + seeing + ", " + after + " and " + noon);
-                    }
-                }
+            if (steps.contains(Step.UNDERGROUND)) {
+                step(Step.UNDERGROUND.id, () -> underground(context, world));
             }
-
-            world.getServer().runCommand("gamemode survival @p");
-            world.getServer().runCommand("item replace entity @p weapon.mainhand with air");
-            world.getServer().runCommand("execute as @p at @s run tp @s ~ ~ ~ 0 0");
-            world.getServer().runCommand("execute as @p at @s run setblock ~ ~1 ~2 deepslate");
-            context.waitTicks(5);
-            context.getInput().holdKey(options -> options.keyAttack);
-            context.waitTicks(60);
-            shot(context, "attack-breaking");
-            int stage = context.computeOnClient(mc -> mc.gameMode.getDestroyStage());
-            context.getInput().releaseKey(options -> options.keyAttack);
-            if (stage <= 0) {
-                throw new AssertionError("Not breaking the deepslate");
+            if (steps.contains(Step.ATTACK)) {
+                step(Step.ATTACK.id, () -> attack(context, world));
             }
-            world.getServer().runCommand("item replace entity @p weapon.mainhand with bow");
-            world.getServer().runCommand("give @p arrow 8");
-            context.waitTicks(5);
-            context.getInput().holdKey(options -> options.keyUse);
-            context.waitTicks(8);
-            shot(context, "attack-bow");
-            context.getInput().releaseKey(options -> options.keyUse);
-            farTerrain(context, world);
-            renderScaleSky(context, world);
+            if (steps.contains(Step.FAR)) {
+                step(Step.FAR.id, () -> farTerrain(context, world));
+            }
+            if (steps.contains(Step.RENDER_SCALE)) {
+                step(Step.RENDER_SCALE.id, () -> renderScaleSky(context, world));
+            }
             context.runOnClient(mc -> mc.options.graphicsPreset().set(before));
         }
         context.runOnClient(mc -> mc.options.renderDistance().set(distance));
+    }
+
+    private static void underground(ClientGameTestContext context, TestSingleplayerContext world) {
+        for (GraphicsPreset preset : new GraphicsPreset[] {GraphicsPreset.FANCY, GraphicsPreset.FABULOUS}) {
+            context.runOnClient(mc -> {
+                mc.options.graphicsPreset().set(preset);
+                mc.options.renderDistance().set(4);
+            });
+            context.waitTicks(60);
+            world.getConnection().waitForChunksRender();
+            shot(context, "underground-" + preset.getSerializedName());
+            int light = context.computeOnClient(mc -> LightCoordsUtil.block(LightCoordsUtil.getLightCoords(mc.level, mc.player.blockPosition())));
+            String particles = context.computeOnClient(mc -> mc.particleEngine.countParticles());
+            boolean fabulous = preset == GraphicsPreset.FABULOUS;
+            boolean lights = fabulous && context.computeOnClient(mc -> DynamicLights.on());
+            if (lights ? light < 12 : light != 0) {
+                throw new AssertionError("Block light at the player's feet with " + preset + " was " + light);
+            }
+            if (fabulous && "0".equals(particles)) {
+                throw new AssertionError("No cave dust with Fabulous");
+            }
+            boolean fine = context.computeOnClient(mc -> BlockPos.betweenClosedStream(mc.player.blockPosition().offset(-3, 0, -3),
+                mc.player.blockPosition().offset(3, 0, 3)).anyMatch(pos -> (LightCoordsUtil.getLightCoords(mc.level, pos) & 15) != 0));
+            if (lights && !fine) {
+                throw new AssertionError("Dynamic lights at Smooth lit no block in sixteenths of a level");
+            }
+            if (lights) {
+                context.runOnClient(mc -> VideoOptions.LIGHT_SMOOTHNESS.set(16));
+                context.waitTicks(3);
+                boolean whole = context.computeOnClient(mc -> BlockPos.betweenClosedStream(mc.player.blockPosition().offset(-3, 0, -3),
+                    mc.player.blockPosition().offset(3, 0, 3)).allMatch(pos -> (LightCoordsUtil.getLightCoords(mc.level, pos) & 15) == 0));
+                context.runOnClient(mc -> VideoOptions.LIGHT_SMOOTHNESS.set(VideoOptions.LIGHT_SMOOTHNESS.initial()));
+                if (!whole) {
+                    throw new AssertionError("Dynamic lights at Smoothness Off lit a block in sixteenths of a level");
+                }
+                double gamma = context.computeOnClient(mc -> mc.options.gamma().get());
+                context.runOnClient(mc -> fullBright(mc, 15.0));
+                context.waitTicks(40);
+                int seeing = context.computeOnClient(mc -> LightCoordsUtil.block(LightCoordsUtil.getLightCoords(mc.level, mc.player.blockPosition())));
+                context.runOnClient(mc -> fullBright(mc, gamma));
+                context.waitTicks(5);
+                int after = context.computeOnClient(mc -> LightCoordsUtil.block(LightCoordsUtil.getLightCoords(mc.level, mc.player.blockPosition())));
+                world.getServer().runCommand("gamemode spectator @p");
+                world.getServer().runCommand("time set noon");
+                world.getServer().runCommand("execute as @p at @s run tp @s ~ 200 ~");
+                context.waitTicks(40);
+                int noon = context.computeOnClient(mc -> LightCoordsUtil.block(LightCoordsUtil.getLightCoords(mc.level, mc.player.blockPosition())));
+                world.getServer().runCommand("execute as @p at @s run tp @s ~ -45 ~");
+                world.getServer().runCommand("gamemode creative @p");
+                context.waitTicks(5);
+                if (seeing != 0 || after < 12 || noon != 0) {
+                    throw new AssertionError("Block light at the player's feet should be 0 under full bright, 12+ after it and 0 in "
+                        + "the open at noon, not " + seeing + ", " + after + " and " + noon);
+                }
+            }
+        }
+    }
+
+    private static void attack(ClientGameTestContext context, TestSingleplayerContext world) {
+        world.getServer().runCommand("gamemode survival @p");
+        world.getServer().runCommand("item replace entity @p weapon.mainhand with air");
+        world.getServer().runCommand("execute as @p at @s run tp @s ~ ~ ~ 0 0");
+        world.getServer().runCommand("execute as @p at @s run setblock ~ ~1 ~2 deepslate");
+        context.waitTicks(5);
+        context.getInput().holdKey(options -> options.keyAttack);
+        context.waitTicks(60);
+        shot(context, "attack-breaking");
+        int stage = context.computeOnClient(mc -> mc.gameMode.getDestroyStage());
+        context.getInput().releaseKey(options -> options.keyAttack);
+        if (stage <= 0) {
+            throw new AssertionError("Not breaking the deepslate");
+        }
+        world.getServer().runCommand("item replace entity @p weapon.mainhand with bow");
+        world.getServer().runCommand("give @p arrow 8");
+        context.waitTicks(5);
+        context.getInput().holdKey(options -> options.keyUse);
+        context.waitTicks(8);
+        shot(context, "attack-bow");
+        context.getInput().releaseKey(options -> options.keyUse);
     }
 
     private static void fullBright(Minecraft mc, double gamma) {
@@ -407,7 +517,7 @@ public final class ScreenshotTour implements FabricClientGameTest {
     }
 
     private static void renderScaleSky(ClientGameTestContext context, TestSingleplayerContext world) {
-        if (!Switch.ON || Shade.ENABLED) {
+        if (!Switch.ON || Shade.on()) {
             return;
         }
         VideoOptions.Scale saved = context.computeOnClient(mc -> VideoOptions.RENDER_SCALE.get());
@@ -544,6 +654,7 @@ public final class ScreenshotTour implements FabricClientGameTest {
     }
 
     private static void packSwitch(ClientGameTestContext context) {
+        context.waitFor(mc -> mc.gui.overlay() == null && mc.getResourcePackRepository().getSelectedIds().contains(RussetPack.ID), 1200);
         if (!context.computeOnClient(mc -> mc.getResourcePackRepository().getSelectedIds().contains(RussetPack.ID))) {
             throw new AssertionError("The Russet Pack should be on before its switch is tried");
         }
@@ -761,28 +872,32 @@ public final class ScreenshotTour implements FabricClientGameTest {
     }
 
     private static void shaderSettings(ClientGameTestContext context) {
-        if (!context.computeOnClient(mc -> Shade.ENABLED)) {
+        if (!context.computeOnClient(mc -> Shade.on())) {
             return;
         }
         openVideo(context, "Shaders");
-        context.runOnClient(mc -> Pages.all().stream().flatMap(page -> page.sections().stream())
-            .flatMap(section -> section.rows().stream())
-            .filter(row -> row instanceof Row.Action && row.name().getString().equals("More shader settings"))
-            .map(Row.Action.class::cast).findFirst().orElseThrow().run().run());
-        context.waitTicks(SETTLE);
-        context.runOnClient(mc -> {
-            if (!(mc.gui.screen() instanceof ShadeSettingsScreen)) {
-                throw new AssertionError("More shader settings should open their screen, not " + mc.gui.screen());
+        shot(context, "video-shaders");
+        int started = context.computeOnClient(mc -> Shade.TIER);
+        for (int tier : new int[] {0, 3, started}) {
+            context.runOnClient(mc -> {
+                VideoOptionsScreen screen = (VideoOptionsScreen) mc.gui.screen();
+                setting(screen, "Preset").modifyValue(tier);
+                screen.changes().applyAllOptions();
+            });
+            context.waitTicks(2);
+            context.waitFor(mc -> mc.gui.overlay() == null, 20 * 180);
+            context.waitTicks(SETTLE);
+            int now = context.computeOnClient(mc -> Shade.TIER);
+            if (now != tier) {
+                throw new AssertionError("the preset applied as " + tier + " but the shaders run " + now);
             }
-        });
-        shot(context, "video-shader-settings");
-        key(context, InputConstants.KEY_ESCAPE, SDLKeycode.SDLK_ESCAPE, 0);
-        context.waitTicks(SETTLE);
-        context.runOnClient(mc -> {
-            if (!(mc.gui.screen() instanceof VideoOptionsScreen)) {
-                throw new AssertionError("Esc should come back to Russet's settings, not " + mc.gui.screen());
+            if (tier != started) {
+                context.runOnClient(mc -> mc.gui.setScreen(null));
+                context.waitTicks(SETTLE * 2);
+                shot(context, "shaders-preset-" + tier);
+                openVideo(context, "Shaders");
             }
-        });
+        }
     }
 
     private static void flagEntry(ClientGameTestContext context) {

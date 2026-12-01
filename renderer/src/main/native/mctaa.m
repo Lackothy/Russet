@@ -1,3 +1,4 @@
+// Modified for Russet: the per-encoder GPU profile (-Dmcopt.metal.trace) times and names the TAAU passes.
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -182,8 +183,10 @@ void mc_taa_resolve(Enc *enc, Taa *t, id<MTLTexture> color, id<MTLTexture> depth
 			rp.colorAttachments[2].loadAction = MTLLoadActionDontCare;
 			rp.colorAttachments[2].storeAction = MTLStoreActionStore;
 		}
+		int prof = mc_profile_rp(enc, rp);
 		id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:rp];
 		r.label = @"mcopt shade: TAAU";
+		if (prof) mc_profile_note(enc, r, 'S', "");
 		uint32_t moverCount;
 		memcpy(&moverCount, t->movers, sizeof moverCount);
 		[r setRenderPipelineState:dbg ? dbg : moverCount == 0 && t->resolveNoMovers ? t->resolveNoMovers : t->resolve];
@@ -209,8 +212,10 @@ void mc_taa_resolve(Enc *enc, Taa *t, id<MTLTexture> color, id<MTLTexture> depth
 			rp.colorAttachments[0].texture = dst;
 			rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
 			rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+			prof = mc_profile_rp(enc, rp);
 			r = [cb renderCommandEncoderWithDescriptor:rp];
 			r.label = @"mcopt shade: TAAU output";
+			if (prof) mc_profile_note(enc, r, 'S', "");
 			[r setRenderPipelineState:out];
 			[r setFragmentBytes:params length:paramsLength atIndex:0];
 			[r setFragmentTexture:t->hist[t->cur] atIndex:0];

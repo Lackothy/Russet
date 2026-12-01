@@ -27,7 +27,7 @@ public final class McoptFlags {
     static {
         AREAS.put("own", "Near terrain");
         AREAS.put("lod", "Far terrain");
-        AREAS.put("shade", "Shaders");
+        AREAS.put("shade", "Russet Shaders");
         AREAS.put("metal", "Metal");
         AREAS.put("startup", "Startup");
         AREAS.put("preload", "Startup");

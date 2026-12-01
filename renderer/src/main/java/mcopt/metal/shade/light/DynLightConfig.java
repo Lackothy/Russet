@@ -1,3 +1,5 @@
+// Modified for Russet: follows Shade.INSTALLED (the shaders loaded, as they can be switched while the game runs) where it read Shade.ENABLED;
+// VOLUMES read again with the preset (reread).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -19,11 +21,11 @@ import mcopt.metal.shade.Live;
 import mcopt.metal.shade.Shade;
 
 public final class DynLightConfig {
-	public static final boolean ENABLED = Shade.ENABLED && flag("mcopt.shade.dynLights", true);
+	public static final boolean ENABLED = Shade.INSTALLED && flag("mcopt.shade.dynLights", true);
 	public static final int MAX = clamp(Integer.getInteger("mcopt.shade.dynLights.max", 64), 1, 64);
 	public static final float RANGE = floatFlag("mcopt.shade.dynLights.range", 48f, 8f, 60f);
 	public static final boolean OCCLUSION = flag("mcopt.shade.dynLights.occlusion", true);
-	public static final int VOLUMES = OCCLUSION ? clamp(Integer.getInteger("mcopt.shade.dynLights.volumes", new int[] {8, 16, 24, 32}[Shade.TIER]), 1, 64) : 0;
+	public static volatile int VOLUMES = OCCLUSION ? clamp(Integer.getInteger("mcopt.shade.dynLights.volumes", new int[] {8, 16, 24, 32}[Shade.TIER]), 1, 64) : 0;
 	public static final float VOLUME_RANGE = 40f;
 	public static final int OCC_BUDGET_US = clamp(Integer.getInteger("mcopt.shade.dynLights.occBudgetUs", 300), 20, 20000);
 	public static final float STRENGTH = floatFlag("mcopt.shade.dynLights.strength", 1f, 0f, 4f);
@@ -36,6 +38,12 @@ public final class DynLightConfig {
 	public static final boolean LOG = flag("mcopt.shade.dynLights.log", false);
 
 	private DynLightConfig() {
+	}
+
+	/** Russet: the preset's visibility volumes again (Shade.reread); DynLights is made again with that many. */
+	public static void reread() {
+		VOLUMES = OCCLUSION ? clamp(Integer.getInteger("mcopt.shade.dynLights.volumes", new int[] {8, 16, 24, 32}[Shade.TIER]), 1, 64) : 0;
+		DynLights.reread();
 	}
 
 	static boolean flag(String key, boolean fallback) {

@@ -1,4 +1,4 @@
-// Modified for Russet: fragTOcc and fragTReady, for see-through sections tested against the depth pyramid.
+// Modified for Russet: fragTOcc and fragTReady, for see-through sections tested against the depth pyramid; library and relib, for the shaders switched while the game runs.
 package mcopt.metal.own;
 
 import java.lang.foreign.FunctionDescriptor;
@@ -17,6 +17,9 @@ final class OwnNative {
 
 	private static final MethodHandle TL_RESTART = fn("mc_tl_restart", false, JAVA_INT, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle NEW = fn("mco_new", false, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT);
+	private static final MethodHandle LIBRARY = fn("mco_library", false, JAVA_LONG, JAVA_LONG);
+	private static final MethodHandle LIBRARY_NEW = fn("mco_library_new", false, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT);
+	private static final MethodHandle RELIB = fn("mco_relib", false, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle BUFFER = fn("mco_buffer", false, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle CONTENTS = fn("mco_contents", true, JAVA_LONG, JAVA_LONG);
 	private static final MethodHandle RELEASE = fn("mco_release", false, null, JAVA_LONG);
@@ -98,6 +101,46 @@ final class OwnNative {
 			}
 			if (own == 0) throw new IllegalStateException(MemoryUtil.memUTF8(err));
 			return own;
+		}
+	}
+
+	static long library(long own) {
+		try {
+			return (long) LIBRARY.invokeExact(own);
+		} catch (Throwable t) {
+			throw rethrow(t);
+		}
+	}
+
+	static long newLibrary(long ctx, String source) {
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			long err = stack.nmalloc(1, 16384);
+			MemoryUtil.memPutByte(err, (byte) 0);
+			java.nio.ByteBuffer src = MemoryUtil.memUTF8(source);
+			long lib;
+			try {
+				lib = (long) LIBRARY_NEW.invokeExact(ctx, MemoryUtil.memAddress(src), err, 16384);
+			} catch (Throwable t) {
+				throw rethrow(t);
+			} finally {
+				MemoryUtil.memFree(src);
+			}
+			if (lib == 0) throw new IllegalStateException(MemoryUtil.memUTF8(err));
+			return lib;
+		}
+	}
+
+	static void relib(long own, long lib, boolean shade) {
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			long err = stack.nmalloc(1, 16384);
+			MemoryUtil.memPutByte(err, (byte) 0);
+			int failed;
+			try {
+				failed = (int) RELIB.invokeExact(own, lib, shade ? 1 : 0, err, 16384);
+			} catch (Throwable t) {
+				throw rethrow(t);
+			}
+			if (failed != 0) throw new IllegalStateException(MemoryUtil.memUTF8(err));
 		}
 	}
 

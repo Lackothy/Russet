@@ -1,4 +1,4 @@
-// Modified for Russet: the unit test's encoder also tests see-through sections (OwnTerrain.tOccBind).
+// Modified for Russet: the unit test's encoder also tests see-through sections (OwnTerrain.tOccBind); phase A drawn whole only with the shaders on at start (they can be switched on later: the profile's split then stays), and uocc's TAAU gate only while they draw.
 package mcopt.metal.own;
 
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
@@ -24,7 +24,7 @@ final class OwnFrag {
 	static final boolean SPLIT_A = Boolean.getBoolean("mcopt.own.frag.splitA");
 	static final int SPLIT_NEAR = shadeWhole() ? 0 : Integer.getInteger("mcopt.own.frag.splitNear", 0);
 	private static boolean shadeWhole() {
-		return mcopt.metal.shade.terrain.ShadeTerrain.ON && !"profile".equals(System.getProperty("mcopt.shade.ownSplit"));
+		return mcopt.metal.shade.Shade.AT_START && !"profile".equals(System.getProperty("mcopt.shade.ownSplit"));
 	}
 	static final boolean NEAR_ONLY = Boolean.getBoolean("mcopt.own.frag.nearOnly");
 	static final boolean TEST_LATE = !shadeWhole() && Boolean.getBoolean("mcopt.own.frag.testLate");
@@ -243,7 +243,7 @@ final class OwnFrag {
 	private static @Nullable Config drawFlags() {
 		if (FLAGS_NO_UOCC == null) return FLAGS;
 		if (!OwnProbe.bool("frag.uocc", true)) return FLAGS_NO_UOCC;
-		if (mcopt.metal.shade.terrain.ShadeTerrain.ON && mcopt.metal.shade.terrain.ShadeTerrain.noUocc()) return FLAGS_NO_UOCC;
+		if (mcopt.metal.shade.Shade.on() && mcopt.metal.shade.terrain.ShadeTerrain.noUocc()) return FLAGS_NO_UOCC;
 		if (!SIZE_SWITCH) return FLAGS;
 		var w = net.minecraft.client.Minecraft.getInstance().getWindow();
 		return (double) w.getWidth() * w.getHeight() > UOCC_MAX_MP * 1e6 ? FLAGS_NO_UOCC : FLAGS;

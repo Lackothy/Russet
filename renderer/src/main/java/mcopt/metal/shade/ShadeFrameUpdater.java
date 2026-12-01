@@ -1,3 +1,5 @@
+// Modified for Russet: the frame and the water fog only while the shaders draw (Shade.on), as they can be switched while the game runs;
+// the Soft style's colours (ShadeSoft).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -75,6 +77,7 @@ public final class ShadeFrameUpdater {
 	}
 
 	public static void waterFog(ClientLevel level, Vector4f dest) {
+		if (!Shade.on()) return;
 		ShadeFrame f = FRAME;
 		if (!ShadeBindings.ready() || ShadeBindings.fallback() || f.dimension != ShadeFrame.DIM_OVERWORLD || !(f.exposure > 0f)) return;
 		float[] l = f.sky.light, a = f.sky.ambientSky;
@@ -95,6 +98,7 @@ public final class ShadeFrameUpdater {
 	}
 
 	public static void update(CameraRenderState camera) {
+		if (!Shade.on()) return;
 		Object encoder = MetalBridge.encoder(((FrontendCommandEncoder) RenderSystem.getDevice().createCommandEncoder()).backend());
 		if (encoder == null) return;
 		long enc = MetalBridge.enc(encoder);
@@ -203,13 +207,15 @@ public final class ShadeFrameUpdater {
 		f.eyeSkyLight = level != null ? level.getBrightness(LightLayer.SKY, camera.blockPos) : 15;
 		var lightmap = game.lightmapRenderState;
 		f.nightVision = lightmap.nightVisionEffectIntensity;
+		f.brightness = lightmap.brightness;
+		f.worldTime = level != null ? Math.floorMod(level.getOverworldClockTime(), 24000L) : 6000f;
 		f.minAmbient = (0.0025f + 0.02f * lightmap.brightness) * Live.f(ShadeLook.U + "caveLight", 1f, 0f, 6f) + 0.25f * f.nightVision;
 
 		if (!warnedOit && mc.gameRenderer.useImprovedTransparency()) {
 			warnedOit = true;
 			System.out.println("[mcopt] shade: Improved Transparency is on; translucent blocks are not shaded with it (turn it off for shaders)");
 		}
-		f.debug = Shade.DEBUG;
+		f.debug = Shade.debugView;
 		f.frameIndex++;
 		long now = System.nanoTime();
 		float dt = lastNanos == 0 ? 0f : (now - lastNanos) / 1e9f;
@@ -235,6 +241,7 @@ public final class ShadeFrameUpdater {
 		}
 		ShadeShadows.beforePack(camera, f);
 		LOOK.update(f, moonPhaseIndex, dt);
+		ShadeSoft.update(f, sky, moonPhaseIndex, Math.min(dt, 0.25f), snap); // Russet: the Soft style's light and sky in place of the above
 		if (mcopt.metal.shade.weather.ShadeWeather.ON) {
 			mcopt.metal.shade.weather.WeatherFrame.update(level, x, y, z, f.rain, f.thunder, f.dimension == ShadeFrame.DIM_OVERWORLD, Math.min(dt, 0.25f),
 				(float) (state.gameTime / 24000L), (float) ((now / 1_000_000L) % 3_600_000L) / 1000f, snap);

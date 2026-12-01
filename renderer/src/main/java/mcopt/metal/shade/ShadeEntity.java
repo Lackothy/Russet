@@ -1,3 +1,4 @@
+// Modified for Russet: lit mobs and the lit hand read again as a reload's pipelines go in (reread).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -23,9 +24,9 @@ import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 
 public final class ShadeEntity {
-	public static final boolean ON = ShadeConfig.HDR && ShadeConfig.flag("mcopt.shade.entities", true);
+	public static volatile boolean ON = ShadeConfig.HDR && ShadeConfig.flag("mcopt.shade.entities", true);
 
-	public static final boolean HAND = ON && ShadeConfig.flag("mcopt.shade.handLight", true);
+	public static volatile boolean HAND = ON && ShadeConfig.flag("mcopt.shade.handLight", true);
 	public static final int HAND_FORMAT = ShadeRender.RGBA8 | (1 << mcopt.metal.MetalHooks.TAG_SHIFT);
 
 	static final Map<String, Integer> PIPELINES = Map.ofEntries(
@@ -44,6 +45,12 @@ public final class ShadeEntity {
 	private static volatile @Nullable String library;
 
 	private ShadeEntity() {
+	}
+
+	/** Russet: lit mobs and the lit hand again (Shade.reread): the pipelines the reload compiles are patched by them. */
+	static void reread() {
+		ON = ShadeConfig.HDR && ShadeConfig.flag("mcopt.shade.entities", true);
+		HAND = ON && ShadeConfig.flag("mcopt.shade.handLight", true);
 	}
 
 	static String library() {

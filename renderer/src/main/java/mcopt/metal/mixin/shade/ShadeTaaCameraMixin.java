@@ -1,3 +1,4 @@
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -28,7 +29,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class ShadeTaaCameraMixin {
 	@Inject(method = "extractRenderState", at = @At("TAIL"))
 	private void mcopt$taaJitter(CameraRenderState cameraState, DeltaTracker deltaTracker, CallbackInfo ci) {
-		if (!ShadeTaa.ON) return;
+		if (!ShadeTaa.ON || !mcopt.metal.shade.Shade.on()) return;
 		ShadeTaa taa = ShadeTaa.get();
 		if (taa != null) taa.jitter(cameraState.projectionMatrix);
 	}

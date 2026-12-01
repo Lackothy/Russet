@@ -25,7 +25,7 @@ Quality of life:
 On an Apple silicon Mac (M1 or newer) with macOS 26 or later:
 
 - A Metal renderer with its own terrain drawing and culling, from [mcopt](https://github.com/noahdunnagan/mcopt)
-- Optional shaders drawn in Metal, from [Metal Shaders](https://github.com/GaelQuinta/minecraft-metal-shaders): shadows, god rays, volumetric clouds and reflective water
+- Russet Shaders, optional shaders drawn in Metal, built on [Metal Shaders](https://github.com/GaelQuinta/minecraft-metal-shaders): shadows, volumetric clouds, reflective water and soft light, in the Nether and the End too
 - Optional far terrain past your render distance
 - Render scale through MetalFX, with the HUD left sharp
 - See-through blocks skipped when they're hidden behind solid ones
@@ -77,9 +77,9 @@ your Minecraft, downloads the files from Modrinth (cdn.modrinth.com) and checks 
 carry your IP address, as any download does, and a User-Agent naming Russet and its version. Nothing else is sent,
 and Russet collects no data. Once all seven packs are there, it doesn't go online again.
 
-## Turning on shaders
+## Turning on Russet Shaders
 
-In the game, open Options > Video Settings > Metal, turn on Shaders, press Apply and restart.
+In the game, open Options > Video Settings > Metal renderer > Shaders, turn on Russet Shaders and press Apply. Their settings are on the same page and take effect when you press Apply, with no restart. With far terrain on since the game started, they wait for the next start.
 They run hotter and lower the frame rate, and they're off until you ask for them.
 
 They're drawn by the renderer itself, so they don't load Iris or OptiFine packs.
@@ -111,6 +111,7 @@ the jar.
 
 - [mcopt](https://github.com/noahdunnagan/mcopt) by Noah Dunnagan, the Metal renderer
 - [Metal Shaders](https://github.com/GaelQuinta/minecraft-metal-shaders) by Gael Quintanilla and contributors, the shaders
+- [Mellow](https://modrinth.com/shader/mellow) by TheCMK (MIT), whose sky, light, fog and colours Russet Shaders are ported from, with its Uchimura tone curve from [glsl-tone-map](https://github.com/dmnsgn/glsl-tone-map) by Damien Seguin (MIT)
 - [Reese's Sodium Options](https://github.com/FlashyReese/reeses-sodium-options) by FlashyReese, the video settings
 - [Particle Rain](https://github.com/PigCart/particle-rain) by pigcart, the weather particles
 - [Enhanced Attack Indicator](https://github.com/Minenash/Enhanced-Attack-Indicator) by Minenash, the attack indicator

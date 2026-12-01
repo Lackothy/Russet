@@ -1,3 +1,5 @@
+// Modified for Russet: follows Shade.INSTALLED (the shaders loaded, as they can be switched while the game runs) where it read Shade.ENABLED;
+// the preset's defaults read again with it (reread).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -24,16 +26,16 @@ import mcopt.metal.shade.ShadeMsl;
 
 public final class ShadeWeather {
 	public static final boolean MODULE = flag("mcopt.shade.weather", true);
-	public static final boolean ON = Shade.ENABLED && MODULE;
+	public static final boolean ON = Shade.INSTALLED && MODULE;
 	public static final boolean PUDDLES = flag("mcopt.shade.puddles", true);
-	public static final boolean PUDDLE_SSR = PUDDLES && flag("mcopt.shade.puddleSsr", Shade.TIER >= 1);
-	public static final boolean PUDDLE_QUAD = flag("mcopt.shade.puddleQuad", Shade.TIER < 3);
-	public static final int PUDDLE_STEPS = Math.clamp(Integer.getInteger("mcopt.shade.puddleSteps", PUDDLE_QUAD ? new int[] {12, 12, 20, 24}[Shade.TIER]
+	public static volatile boolean PUDDLE_SSR = PUDDLES && flag("mcopt.shade.puddleSsr", Shade.TIER >= 1);
+	public static volatile boolean PUDDLE_QUAD = flag("mcopt.shade.puddleQuad", Shade.TIER < 3);
+	public static volatile int PUDDLE_STEPS = Math.clamp(Integer.getInteger("mcopt.shade.puddleSteps", PUDDLE_QUAD ? new int[] {12, 12, 20, 24}[Shade.TIER]
 		: new int[] {8, 10, 14, 20}[Shade.TIER]), 4, 64);
 	public static final float PUDDLE_DIST = Math.clamp(floatFlag("mcopt.shade.puddleDist", 64f), 8f, 256f);
 	public static final boolean RIPPLES = flag("mcopt.shade.ripples", true);
-	public static final int RIPPLE_LAYERS = Integer.getInteger("mcopt.shade.rippleLayers", Shade.TIER >= 2 ? 2 : 1) >= 2 ? 2 : 1;
-	public static final boolean LITE = flag("mcopt.shade.weatherLite", Shade.TIER <= 1);
+	public static volatile int RIPPLE_LAYERS = Integer.getInteger("mcopt.shade.rippleLayers", Shade.TIER >= 2 ? 2 : 1) >= 2 ? 2 : 1;
+	public static volatile boolean LITE = flag("mcopt.shade.weatherLite", Shade.TIER <= 1);
 	public static final String RAIN_BUDGET = System.getProperty("mcopt.shade.rainBudget", "").trim().toLowerCase(Locale.ROOT);
 	public static final boolean B_GATE = budget("gate"), B_RIPPLE = budget("ripples"), B_STEPS = budget("steps");
 	public static final boolean B_DEV = flag("mcopt.shade.rainBudget.dev", false);
@@ -45,7 +47,7 @@ public final class ShadeWeather {
 	public static final boolean SLANT = flag("mcopt.shade.rainSlant", true);
 	public static final boolean LIGHTNING = flag("mcopt.shade.lightning", true);
 	public static final boolean COLOR_SHADOWS = ON && Shade.SHADOWS && mcopt.metal.shade.ShadeConfig.HDR && flag("mcopt.shade.colorShadows", true);
-	public static final int COLOR_SHADOW_RES = Integer.getInteger("mcopt.shade.colorShadowRes", Shade.TIER >= 3 ? 2048 : 1024) >= 2048 ? 2048 : 1024;
+	public static volatile int COLOR_SHADOW_RES = Integer.getInteger("mcopt.shade.colorShadowRes", Shade.TIER >= 3 ? 2048 : 1024) >= 2048 ? 2048 : 1024;
 	public static final float TIME_SCALE = Math.clamp(floatFlag("mcopt.shade.weatherTime", 1f), 0.1f, 100f);
 	public static final float FORCE_WET = floatFlag("mcopt.shade.wetness", -1f);
 	public static final float FORCE_SNOW = floatFlag("mcopt.shade.snowAmount", -1f);
@@ -68,6 +70,16 @@ public final class ShadeWeather {
 
 	public static boolean dry() {
 		return wetNow() < 0.003f && puddlesNow() < 0.003f && snowNow() < 0.003f && rain < 0.003f && snowfall < 0.003f && flash <= 0f;
+	}
+
+	public static void reread() {
+		PUDDLE_SSR = PUDDLES && flag("mcopt.shade.puddleSsr", Shade.TIER >= 1);
+		PUDDLE_QUAD = flag("mcopt.shade.puddleQuad", Shade.TIER < 3);
+		PUDDLE_STEPS = Math.clamp(Integer.getInteger("mcopt.shade.puddleSteps", PUDDLE_QUAD ? new int[] {12, 12, 20, 24}[Shade.TIER]
+		: new int[] {8, 10, 14, 20}[Shade.TIER]), 4, 64);
+		RIPPLE_LAYERS = Integer.getInteger("mcopt.shade.rippleLayers", Shade.TIER >= 2 ? 2 : 1) >= 2 ? 2 : 1;
+		LITE = flag("mcopt.shade.weatherLite", Shade.TIER <= 1);
+		COLOR_SHADOW_RES = Integer.getInteger("mcopt.shade.colorShadowRes", Shade.TIER >= 3 ? 2048 : 1024) >= 2048 ? 2048 : 1024;
 	}
 
 	static boolean flag(String key, boolean fallback) {
@@ -262,7 +274,7 @@ public final class ShadeWeather {
 		if (SNOW) s.append("#define SHADE_SNOW_COVER\n");
 		if (SNOW && SNOW_GRAIN) s.append("#define SHADE_SNOW_GRAIN\n");
 		if (LIGHTNING) s.append("#define SHADE_LIGHTNING\n");
-		if (COLOR_SHADOWS || (!Shade.ENABLED && flag("mcopt.shade.colorShadows", true))) s.append("#define SHADE_COLOR_SHADOW\n");
+		if (COLOR_SHADOWS || (!Shade.INSTALLED && flag("mcopt.shade.colorShadows", true))) s.append("#define SHADE_COLOR_SHADOW\n");
 		return s.append(ShadeMsl.resource("weather_surface.metal")).append('\n').toString();
 	}
 

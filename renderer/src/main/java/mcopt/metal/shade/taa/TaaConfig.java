@@ -1,3 +1,4 @@
+// Modified for Russet: the preset's values read again with it (reread, ShadeTaa.reread).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -41,13 +42,13 @@ public final class TaaConfig {
 	public static final float FLOOR = 0.6f;
 
 	public static final boolean ENABLED = Boolean.parseBoolean(System.getProperty("mcopt.shade.taa", "true"));
-	public static final Preset PRESET = Preset.values()[mcopt.metal.shade.Shade.TIER];
-	public static final float SCALE_MAX = clamp(floatProp("mcopt.shade.scaleMax", PRESET.max), FLOOR, 1f);
-	public static final float SCALE_MIN = clamp(floatProp("mcopt.shade.scaleMin", PRESET.min), FLOOR, SCALE_MAX);
-	public static final float SCALE = clamp(floatProp("mcopt.shade.scale", PRESET.scale), SCALE_MIN, SCALE_MAX);
-	public static final boolean DRS = Boolean.parseBoolean(System.getProperty("mcopt.shade.drs", "true")) && SCALE_MIN < SCALE_MAX;
-	public static final int DRS_FPS = Math.max(20, Integer.getInteger("mcopt.shade.drsFps", PRESET.fps));
-	public static final boolean STABLE = switch (System.getProperty("mcopt.shade.taaMode", "").toLowerCase(Locale.ROOT)) {
+	public static volatile Preset PRESET = Preset.values()[mcopt.metal.shade.Shade.TIER];
+	public static volatile float SCALE_MAX = clamp(floatProp("mcopt.shade.scaleMax", PRESET.max), FLOOR, 1f);
+	public static volatile float SCALE_MIN = clamp(floatProp("mcopt.shade.scaleMin", PRESET.min), FLOOR, SCALE_MAX);
+	public static volatile float SCALE = clamp(floatProp("mcopt.shade.scale", PRESET.scale), SCALE_MIN, SCALE_MAX);
+	public static volatile boolean DRS = Boolean.parseBoolean(System.getProperty("mcopt.shade.drs", "true")) && SCALE_MIN < SCALE_MAX;
+	public static volatile int DRS_FPS = Math.max(20, Integer.getInteger("mcopt.shade.drsFps", PRESET.fps));
+	public static volatile boolean STABLE = switch (System.getProperty("mcopt.shade.taaMode", "").toLowerCase(Locale.ROOT)) {
 		case "stable" -> true;
 		case "responsive" -> false;
 		default -> PRESET.stable;
@@ -59,6 +60,22 @@ public final class TaaConfig {
 	public static final boolean DRS_LOG = Boolean.getBoolean("mcopt.shade.drsLog");
 
 	private TaaConfig() {
+	}
+
+	/** Russet: the preset's values again (Shade.reread); ShadeTaa's dynamic resolution starts over in the new range. */
+	public static void reread() {
+		PRESET = Preset.values()[mcopt.metal.shade.Shade.TIER];
+		SCALE_MAX = clamp(floatProp("mcopt.shade.scaleMax", PRESET.max), FLOOR, 1f);
+		SCALE_MIN = clamp(floatProp("mcopt.shade.scaleMin", PRESET.min), FLOOR, SCALE_MAX);
+		SCALE = clamp(floatProp("mcopt.shade.scale", PRESET.scale), SCALE_MIN, SCALE_MAX);
+		DRS = Boolean.parseBoolean(System.getProperty("mcopt.shade.drs", "true")) && SCALE_MIN < SCALE_MAX;
+		DRS_FPS = Math.max(20, Integer.getInteger("mcopt.shade.drsFps", PRESET.fps));
+		STABLE = switch (System.getProperty("mcopt.shade.taaMode", "").toLowerCase(Locale.ROOT)) {
+			case "stable" -> true;
+			case "responsive" -> false;
+			default -> PRESET.stable;
+		};
+		ShadeTaa.reread();
 	}
 
 	private static float floatProp(String key, float fallback) {

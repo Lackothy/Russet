@@ -1,3 +1,5 @@
+// Modified for Russet: the shaders' bindings only while they draw (ShadeBindings.on); each frame's GPU time to their diag line; a
+// profile by phase re-arms for the next (TracePhase); the profile names each encoder and sums them by name.
 package mcopt.metal;
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
@@ -157,16 +159,16 @@ final class MetalEncoder implements CommandEncoderBackend {
 		if (profiled(this.submitIndex)) {
 			try (MemoryStack stack = MemoryStack.stackPush()) {
 				long count = stack.ncalloc(4, 1, 4);
-				if (ENC_LOG) {
+				if (ENC_LOG || TRACE_SUBMIT >= 0) {
 					long names = stack.ncalloc(1, 128 * 64, 1);
 					Native.profileLabels(this.enc, names, 64, 128);
 					for (int g = 0; g < 128; g++) {
 						String native_ = MemoryUtil.memASCII(names + g * 64L);
 						if (native_.isEmpty()) continue;
 						String java = this.encLabels[g];
-						this.encLabels[g] = native_.length() > 2 || java == null ? native_ : native_ + java;
+						this.encLabels[g] = java == null ? native_ : native_ + " " + java;
 						long[] st = this.encStats[g];
-						if (st[0] + st[1] > 0) this.encLabels[g] += " d=" + st[0] + " tb=" + st[1] + " first=" + st[2] + " cold=" + st[3];
+						if (ENC_LOG && st[0] + st[1] > 0) this.encLabels[g] += " d=" + st[0] + " tb=" + st[1] + " first=" + st[2] + " cold=" + st[3];
 					}
 				}
 				samples = Native.profileEnd(this.enc, count);
@@ -197,7 +199,8 @@ final class MetalEncoder implements CommandEncoderBackend {
 				String[] labels = this.encLabels;
 				this.afterThisFrame.add(() -> FrameLog.encoders(this.ctx, submit, s, n, labels));
 			} else {
-				this.afterThisFrame.add(() -> this.accumulateProfile(cmd, s, n));
+				String[] labels = this.encLabels;
+				this.afterThisFrame.add(() -> this.accumulateProfile(cmd, s, n, labels));
 			}
 		}
 		this.inFlight.add(new Frame(this.submitIndex++, cmd, this.afterThisFrame));
@@ -207,7 +210,7 @@ final class MetalEncoder implements CommandEncoderBackend {
 		this.afterThisFrame = new ArrayList<>();
 		this.encoderIndex = 0;
 		if (PASS_TEST_N > 0 && profiled(this.submitIndex) && this.submitIndex % 20 == 0) this.passTestPending = true;
-		if (ENC_LOG) {
+		if (ENC_LOG || TRACE_SUBMIT >= 0) {
 			this.encLabels = new String[128];
 			this.encStats = new long[128][4];
 			this.encGroupOpen = -1;
@@ -247,7 +250,12 @@ final class MetalEncoder implements CommandEncoderBackend {
 		return ENC_LOG || TRACE_SUBMIT >= 0 && submit >= TRACE_SUBMIT && submit < TRACE_SUBMIT + PROFILE_FRAMES;
 	}
 
-	private void accumulateProfile(long cmd, long samples, int count) {
+	/** Russet: the last profiled frame's encoder names, printed beside their times. */
+	private String[] profileLabels = new String[0];
+	private final java.util.Map<String, double[]> profileByName = new java.util.LinkedHashMap<>();
+
+	private void accumulateProfile(long cmd, long samples, int count, String[] labels) {
+		this.profileLabels = labels;
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			long out = stack.nmalloc(8, Math.max(1, count) * 8);
 			Native.profileRead(this.ctx, samples, count, out);
@@ -257,6 +265,11 @@ final class MetalEncoder implements CommandEncoderBackend {
 				double fs = MemoryUtil.memGetDouble(out + e * 32L + 16), fe = MemoryUtil.memGetDouble(out + e * 32L + 24);
 				if (vs >= 0) this.profileSums[1 + 2 * e] += ve - vs;
 				if (fs >= 0) this.profileSums[2 + 2 * e] += fe - fs;
+				String name = e < labels.length && labels[e] != null ? labels[e] : "?";
+				double[] byName = this.profileByName.computeIfAbsent(name, k -> new double[3]);
+				byName[0] += vs >= 0 ? ve - vs : 0;
+				byName[1] += fs >= 0 ? fe - fs : 0;
+				byName[2]++;
 				double[] at = {vs, ve, fs, fe};
 				for (int k = 0; k < 4; k++) if (at[k] >= 0) { this.profileAt[4 * e + k] += at[k]; this.profileAtN[4 * e + k]++; }
 			}
@@ -267,8 +280,21 @@ final class MetalEncoder implements CommandEncoderBackend {
 		for (int e = 0; e < PROFILE_ENCODERS && avg[1 + 2 * e] + avg[2 + 2 * e] > 0; e++) {
 			double[] at = new double[4];
 			for (int k = 0; k < 4; k++) at[k] = this.profileAtN[4 * e + k] > 0 ? this.profileAt[4 * e + k] / this.profileAtN[4 * e + k] : -1;
-			System.out.println(String.format("mcopt-metal gpu: #%d vertex %6.0f us, fragment %6.0f us; at vertex %.0f-%.0f, fragment %.0f-%.0f us", e, avg[1 + 2 * e], avg[2 + 2 * e],
-				at[0], at[1], at[2], at[3]));
+			System.out.println(String.format("mcopt-metal gpu: #%d vertex %6.0f us, fragment %6.0f us; at vertex %.0f-%.0f, fragment %.0f-%.0f us %s", e, avg[1 + 2 * e], avg[2 + 2 * e],
+				at[0], at[1], at[2], at[3], e < this.profileLabels.length && this.profileLabels[e] != null ? this.profileLabels[e] : ""));
+		}
+		this.profileByName.entrySet().stream().sorted((a, b) -> Double.compare(b.getValue()[0] + b.getValue()[1], a.getValue()[0] + a.getValue()[1]))
+			.forEach(en -> System.out.println(String.format("mcopt-metal gpu by name: %6.0f us a frame (vertex %5.0f, fragment %5.0f), %.2f a frame: %s",
+				(en.getValue()[0] + en.getValue()[1]) / PROFILE_FRAMES, en.getValue()[0] / PROFILE_FRAMES, en.getValue()[1] / PROFILE_FRAMES,
+				en.getValue()[2] / PROFILE_FRAMES, en.getKey())));
+		this.profileByName.clear();
+		if (TracePhase.PHASE != null) {
+			// Russet: ready for the phase's next view (TracePhase.in)
+			TRACE_SUBMIT = -1;
+			this.profiledFrames = 0;
+			Arrays.fill(this.profileSums, 0);
+			Arrays.fill(this.profileAt, 0);
+			Arrays.fill(this.profileAtN, 0);
 		}
 	}
 
@@ -283,7 +309,11 @@ final class MetalEncoder implements CommandEncoderBackend {
 			Native.cmdWait(frame.cmd);
 			if (WaitStats.ON) WaitStats.wait(site, System.nanoTime() - waitStart, this.submitIndex - frame.index);
 			if (GPU_TIMES) GpuTimes.retire(frame.index, frame.cmd);
-			if (mcopt.metal.shade.ShadeBindings.ON && mcopt.metal.shade.taa.ShadeTaa.ON) mcopt.metal.shade.taa.ShadeTaa.gpuFrame(Native.cmdGpuStart(frame.cmd), Native.cmdGpuEnd(frame.cmd));
+			if (mcopt.metal.shade.ShadeBindings.on()) {
+				double gpuStart = Native.cmdGpuStart(frame.cmd), gpuEnd = Native.cmdGpuEnd(frame.cmd);
+				if (mcopt.metal.shade.taa.ShadeTaa.ON) mcopt.metal.shade.taa.ShadeTaa.gpuFrame(gpuStart, gpuEnd);
+				mcopt.metal.shade.ShadeDiag.gpuFrame(gpuStart, gpuEnd);
+			}
 			if (event != null) event.gpuMicros = Native.cmdGpuMicros(frame.cmd);
 		} finally {
 			MetalEvents.end(event);
@@ -359,7 +389,7 @@ final class MetalEncoder implements CommandEncoderBackend {
 				texture.pendingDepthClear = Double.NaN;
 			}
 			this.forgetSettledClears();
-			sub = mcopt.metal.shade.ShadeBindings.ON && this.subWidth != 0 && this.inSubRect(descriptor.colorAttachments(), descriptor.depthAttachment());
+			sub = mcopt.metal.shade.ShadeBindings.on() && this.subWidth != 0 && this.inSubRect(descriptor.colorAttachments(), descriptor.depthAttachment());
 			if (sub && redirect == null) {
 				subPixels = (long) width * height;
 				width = Math.min(width, this.subWidth);
@@ -395,7 +425,7 @@ final class MetalEncoder implements CommandEncoderBackend {
 			}
 			int continued = Native.renderBegin(this.enc, colorCount, colorHandles, clears, depthHandle, clearDepth ? 1 : 0, (float) depthValue, width, height);
 			if (mcopt.metal.cpu.Cpu.PASS_AB) mcopt.metal.cpu.Cpu.PASS_TIMER.end();
-			if (mcopt.metal.shade.ShadeBindings.ON && continued == 0) mcopt.metal.shade.ShadeBindings.bind(this.ctx, this.enc);
+			if (mcopt.metal.shade.ShadeBindings.on() && continued == 0) mcopt.metal.shade.ShadeBindings.bind(this.ctx, this.enc);
 			this.passLazy = lazy && colorCount <= this.passColors.length;
 			if (this.passLazy) {
 				for (int i = 0; i < colorCount; i++) this.passColors[i] = MemoryUtil.memGetAddress(colorHandles + i * 8L);
@@ -415,7 +445,7 @@ final class MetalEncoder implements CommandEncoderBackend {
 					Native.renderLabel(this.enc, MemoryUtil.memAddress(ls.UTF8(this.passLabel)));
 				}
 			}
-			if (ENC_LOG && continued == 0) {
+			if ((ENC_LOG || profiled(this.submitIndex)) && continued == 0) {
 				int c = Native.profileCount(this.enc);
 				if (c >= 4 && c / 4 - 1 < this.encLabels.length) this.encLabels[c / 4 - 1] = descriptor.label().get();
 				this.encGroupOpen = c >= 4 ? c / 4 - 1 : -1;

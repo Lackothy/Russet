@@ -1,3 +1,8 @@
+// Modified for Russet: mcl_mesh_tile passes the floating flag on (lodmesh.h LmIn.floating, the End).
+// Far terrain (mcopt.metal.lod, -Dmcopt.lod=true): its library and pipeline states, the column walk (a compute dispatch in
+// the pre command buffer) and its composite (one draw into the level's open render encoder). Only called with -Dmcopt.lod;
+// the backend's own paths never reach it. Composite pipeline states are made per attachment layout of the encoder they
+// draw in (shaders off: the main color and depth; the native shading pipeline: its G-buffer pass).
 #import "mcmetal.h"
 #include <string.h>
 #include "lodmesh.h"
@@ -284,8 +289,8 @@ int mcl_enc_size(Enc *enc) {
 }
 
 int mcl_mesh_tile(const uint32_t *geom, const uint32_t *crown, const uint32_t *runs, const uint32_t *plantA, const uint32_t *plantB, int logN, int level,
-	int tx, int tz, int neighbors, int block, uint32_t *header, uint32_t *quads, int cap) {
-	LmIn in = {geom, crown, runs, plantA, plantB, logN, level, tx, tz, neighbors, block};
+	int tx, int tz, int neighbors, int block, uint32_t *header, uint32_t *quads, int cap, int floating) {
+	LmIn in = {geom, crown, runs, plantA, plantB, logN, level, tx, tz, neighbors, block, floating};
 	return lm_mesh(&in, header, quads, cap);
 }
 

@@ -1,4 +1,6 @@
-// Modified for Russet: MeshFrame caps.w, the real terrain's water drawn under from far terrain (LodConfig.WATER_UNDER).
+// Modified for Russet: MeshFrame caps.w, the real terrain's water drawn under from far terrain (LodConfig.WATER_UNDER), on every
+// level with crown words; the End's
+// floating columns meshed as such (LodClip.floating).
 package mcopt.metal.lod;
 
 import java.util.ArrayDeque;
@@ -182,9 +184,10 @@ final class LodMesh implements LodClip.Listener {
 					ver = v;
 					long sp = (long) SCRATCH * SCRATCH * 4;
 					n = LodNative.meshTile(scratch, crowns ? scratch + sp : 0, crowns ? scratch + 2 * sp : 0, plants ? scratch + 3 * sp : 0, plants ? scratch + 4 * sp : 0,
-						SCRATCH_LOG, level, tx, tz, neighbors, BLOCK, header, quads, SCRATCH_QUADS);
+						SCRATCH_LOG, level, tx, tz, neighbors, BLOCK, header, quads, SCRATCH_QUADS, this.clip.floating);
 				} else {
-					n = LodNative.meshTile(this.clip.geom + lw, crown, runs, pa, pb, this.clip.logN, level, tx, tz, neighbors, BLOCK, header, quads, SCRATCH_QUADS);
+					n = LodNative.meshTile(this.clip.geom + lw, crown, runs, pa, pb, this.clip.logN, level, tx, tz, neighbors, BLOCK, header, quads, SCRATCH_QUADS,
+						this.clip.floating);
 				}
 				this.meshNanos.addAndGet(System.nanoTime() - t0);
 				if (n < 0) {
@@ -535,7 +538,7 @@ final class LodMesh implements LodClip.Listener {
 		MemoryUtil.memPutFloat(f + 404, (float) (128.0 / Math.log(Math.max(2.0, reach * 2.0 / 48.0))));
 		MemoryUtil.memPutInt(f + 416, MAX_SURVIVORS);
 		MemoryUtil.memPutInt(f + 420, MAX_LISTED);
-		MemoryUtil.memPutInt(f + 428, LodConfig.WATER_UNDER ? 1 : 0);
+		MemoryUtil.memPutInt(f + 428, LodConfig.WATER_UNDER ? Math.max(1, this.clip.crownLevels) : 0);
 		for (int l = 0; l < this.clip.levels; l++) {
 			MemoryUtil.memPutInt(f + 144 + l * 16L, this.clip.winTx[l]);
 			MemoryUtil.memPutInt(f + 148 + l * 16L, this.clip.winTz[l]);

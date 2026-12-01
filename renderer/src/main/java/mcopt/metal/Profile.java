@@ -1,4 +1,4 @@
-// Modified for Russet: far terrain takes its small-GPU mode by itself under 8 GPU cores; nothing is applied or written when Switch has the renderer off, and beside Sodium only mcopt.metal is read. Metal Shaders stay off until asked for.
+// Modified for Russet: far terrain takes its small-GPU mode by itself under 8 GPU cores; nothing is applied or written when Switch has the renderer off, and beside Sodium only mcopt.metal is read. Metal Shaders stay off until asked for, and have no style to pick.
 package mcopt.metal;
 
 import java.io.IOException;
@@ -256,8 +256,6 @@ public final class Profile {
 			#mcopt.shade=true
 			# Quality preset: performance, balanced, quality or ultra.
 			#mcopt.shade.preset=balanced
-			# Art style: epic, storybook or natural.
-			#mcopt.shade.look=epic
 			#
 			# Far terrain (EXPERIMENTAL, off by default; for Macs with 10 or more GPU cores): remove the # below.
 			#mcopt.lod=true

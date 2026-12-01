@@ -1,3 +1,6 @@
+// Modified for Russet: the Atmosphere page's Sky haze and Horizon blue, and Materials' Leaf glow (RussetLook); no Style or aurora choice (the shaders draw
+// only the Soft style); what was read only at start applies as the shaders reload (reload(): ShadeLive.reconfigure), but HDR output; no No tearing
+// (Metal's vsync is always on); the preset's default is balanced, not the running one.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -47,10 +50,7 @@ public final class ShadeOptions {
 		"Cuánto trabaja la GPU: resolución interna, sombras, nubes, reflejos y rayos de sol.",
 		"How hard the GPU works: internal resolution, shadows, clouds, reflections and god rays.",
 		new String[] {"performance", "balanced", "quality", "ultra"}, new String[] {"Rendimiento", "Balanceado", "Calidad", "Ultra"},
-		new String[] {"Performance", "Balanced", "Quality", "Ultra"}, () -> Shade.TIER).restart();
-	public static final ShadeOption STYLE = choice("mcopt.shade.look", "Estilo", "Style",
-		"Épico: colores intensos. Cuento: más suave y cálido. Natural: más realista.", "Epic: rich colours. Storybook: softer and warmer. Natural: more realistic.",
-		new String[] {"epic", "storybook", "natural"}, new String[] {"Épico", "Cuento", "Natural"}, new String[] {"Epic", "Storybook", "Natural"}, () -> 0);
+		new String[] {"Performance", "Balanced", "Quality", "Ultra"}, () -> 1).reload();
 
 	public static final List<Page> PAGES = new ArrayList<>();
 
@@ -115,6 +115,8 @@ public final class ShadeOptions {
 			h("Materiales", "Materials"),
 			pct(U + "leafLight", "Luz en hojas", "Leaf light", "Cuánta luz pasa por las hojas y plantas a contraluz.",
 				"How much light shines through leaves and plants against the sun.", 0, 300, 100),
+			pct(U + "leafGlow", "Brillo de las copas", "Leaf glow", "Cuánto sol llega a las hojas a la sombra de otras hojas.",
+				"How much sun reaches leaves in the shade of other leaves.", 0, 140, 100),
 			pct(U + "emissive", "Bloques de luz", "Glowing blocks", "Cuánto brillan las llamas, la glowstone y la lava.",
 				"How much flames, glowstone and lava glow.", 0, 300, 100),
 			h("Luz en la mano", "Held light"),
@@ -141,7 +143,7 @@ public final class ShadeOptions {
 				"How far shadows reach. Farther = a little less detail.", 64, 512, () -> 128, 1, ShadeOption.BLOCKS),
 			choice("mcopt.shade.shadowRes", "Resolución", "Resolution", "Detalle de las sombras. Más alto = más nítidas y más lentas.",
 				"Shadow detail. Higher = sharper and slower.", new String[] {"1024", "2048", "3072", "4096"}, new String[] {"1024", "2048", "3072", "4096"},
-				new String[] {"1024", "2048", "3072", "4096"}, tier(1, 1, 1, 2)).restart(),
+				new String[] {"1024", "2048", "3072", "4096"}, tier(1, 1, 1, 2)).reload(),
 			toggle("mcopt.shade.entityShadows.pause", "Sombras de mobs", "Mob shadows", "Mobs, objetos y cofres proyectan sombras del sol.",
 				"Mobs, items and chests cast sun shadows.", true, true),
 			toggle("mcopt.shade.colorShadows", "Sombras de colores", "Coloured shadows", "La luz que pasa por vidrio de color o agua toma su color.",
@@ -204,6 +206,9 @@ public final class ShadeOptions {
 			pctInt(U + "haze", "Neblina del aire", "Air haze", "La neblina azulada del aire.", "The bluish haze in the air.", 0, 200, 100),
 			pct(U + "mist", "Neblina del suelo", "Ground mist", "La neblina baja sobre el suelo y el agua.", "The low mist over the ground and water.", 0, 300, 100),
 			pct(U + "morningMist", "Neblina matinal", "Dawn mist", "La neblina extra de la mañana.", "The extra mist in the morning.", 0, 300, 100),
+			pct(U + "skyHaze", "Neblina del cielo", "Sky haze", "Lo blanquecino del cielo despejado.", "How whitish the clear sky is.", 0, 300, 100),
+			pct(U + "horizonBlue", "Horizonte azul", "Horizon blue", "Cuánto azul conserva el cielo de día hasta el horizonte.",
+				"How much blue the day sky keeps down to the horizon.", 0, 125, 100),
 			pct(U + "distanceHaze", "Neblina a lo lejos", "Distance haze", "Qué tanto se pierde el paisaje lejano en el aire.", "How much far land fades into the air.", 0, 400, 100),
 			pct(U + "rainFog", "Niebla con lluvia", "Rain fog", "Cuánta niebla trae la lluvia.", "How much fog the rain brings.", 0, 300, 100),
 			custom(U + "borderFog", "Niebla del borde", "Edge fog start", "Dónde empieza la niebla al final de la distancia de render.",
@@ -277,11 +282,7 @@ public final class ShadeOptions {
 			num("mcopt.shade.clouds.lightSteps", "Pasos de luz", "Light steps", "Muestras de luz. Más = sombras internas más finas.",
 				"Light samples. More = finer inner shading.", 1, 8, tier(3, 3, 4, 5), 1, ""));
 
-		page("Cielo de noche", "Night sky", "Estrellas, Vía Láctea, luna, sol y auroras.", "Stars, Milky Way, moon, sun and auroras.",
-			choice("mcopt.shade.aurora", "Auroras", "Auroras", "Cada cuánto salen auroras en las noches despejadas (más en biomas fríos).",
-				"How often auroras show on clear nights (more in cold biomes).", new String[] {"off", "rare", "auto", "always"},
-				new String[] {"Nunca", "Pocas", "Normal", "Siempre"}, new String[] {"Never", "Rare", "Normal", "Always"}, () -> 2),
-			pct(U + "auroraBrightness", "Brillo de auroras", "Aurora brightness", "Qué tan intensas son las auroras.", "How bright auroras are.", 0, 300, 100),
+		page("Cielo de noche", "Night sky", "Estrellas, Vía Láctea, luna y sol.", "Stars, Milky Way, moon and sun.",
 			pct(U + "stars", "Estrellas", "Stars", "Brillo de las estrellas.", "How bright the stars are.", 0, 400, 100),
 			pct(U + "milkyWay", "Vía Láctea", "Milky Way", "Brillo de la Vía Láctea.", "How bright the Milky Way is.", 0, 400, 100),
 			toggle(U + "moonPhases", "Fases de la luna", "Moon phases", "No = siempre luna llena.", "Off = always a full moon.", true),
@@ -312,10 +313,10 @@ public final class ShadeOptions {
 				"Torch light patterns under water.", 0, 200, () -> 100, 0.01f),
 			pct(U + "underwaterView", "Vista bajo el agua", "Underwater view", "Qué tan lejos se ve cuando estás bajo el agua.", "How far you can see while under water.", 25, 400, 100),
 			toggle("mcopt.shade.glossy", "Vidrio reflejante", "Glossy glass", "El vidrio de color, el hielo, el slime y la miel reflejan como el agua.",
-				"Stained glass, ice, slime and honey reflect like water.", false).restart(),
+				"Stained glass, ice, slime and honey reflect like water.", false).reload(),
 			choice("mcopt.shade.water.style", "Estilo del agua", "Water style", "Photon: superficie lisa como espejo. Píxeles: ondas en cuadritos.",
 				"Photon: a smooth mirror surface. Pixel: blocky ripples.", new String[] {"photon", "m21"}, new String[] {"Photon", "Píxeles"},
-				new String[] {"Photon", "Pixel"}, () -> 0).restart());
+				new String[] {"Photon", "Pixel"}, () -> 0).reload());
 
 		page("Clima", "Weather", "Suelo mojado, charcos, nieve, lluvia y relámpagos.", "Wet ground, puddles, snow, rain and lightning.",
 			pct(U + "wetness", "Suelo mojado", "Wet ground", "Qué tan mojado se ve todo con la lluvia.", "How wet things look in the rain.", 0, 200, 100),
@@ -369,22 +370,20 @@ public final class ShadeOptions {
 				40, 100, () -> 55, 0.01f),
 			choice("mcopt.shade.ssrSteps", "Calidad de reflejos", "Reflection quality", "Pasos del reflejo del paisaje en el agua.", "Steps of the scene reflections on water.",
 				new String[] {"8", "16", "24", "32", "48"}, new String[] {"8", "16", "24", "32", "48"}, new String[] {"8", "16", "24", "32", "48"},
-				tier(1, 2, 2, 3)).restart(),
+				tier(1, 2, 2, 3)).reload(),
 			toggle("mcopt.shade.ssrQuad", "Reflejos rápidos", "Fast reflections", "4 píxeles comparten un reflejo: mucho más rápido.",
-				"4 pixels share one reflection: much faster.", Shade.TIER < 3).restart(),
+				"4 pixels share one reflection: much faster.", Shade.TIER < 3).reload(),
 			num("mcopt.shade.dynLights.max", "Luces en movimiento", "Moving lights", "Cuántas luces en movimiento a la vez.", "How many moving lights at once.", 1, 64,
 				() -> 64, 1, ""),
 			toggle("mcopt.shade.entities", "Mobs iluminados", "Lit mobs", "Mobs, objetos y partículas iluminados por el shader.",
-				"Mobs, items and particles lit by the shader.", true).restart(),
+				"Mobs, items and particles lit by the shader.", true).reload(),
 			toggle("mcopt.shade.handLight", "Mano iluminada", "Lit hand", "Tu mano iluminada por el shader.", "Your hand lit by the shader.", true)
-				.restart(),
+				.reload(),
 			h("Compatibilidad", "Compatibility"),
-			toggle("mcopt.metal.paceSync", "Sin tearing", "No tearing", "Con VSync apagado, cada cuadro espera el refresco de la pantalla para no verse cortado.",
-				"With VSync off, each frame waits for the screen's refresh so it isn't cut in two (tearing).", true).restart(),
 			choice("mcopt.shade.mathMode", "Cálculo de shaders", "Shader math",
 				"Preciso: prueba esto si ves cuadros negros o blancos que crecen (por ejemplo en macOS 27). Puede costar algo de FPS.",
 				"Precise: try this if you see black or white blocks that grow (for example on macOS 27). May cost some FPS.",
-				new String[] {"fast", "relaxed"}, new String[] {"Rápido", "Preciso"}, new String[] {"Fast", "Precise"}, () -> 0).restart());
+				new String[] {"fast", "relaxed"}, new String[] {"Rápido", "Preciso"}, new String[] {"Fast", "Precise"}, () -> 0).reload());
 		if (mcopt.metal.shade.dh.ShadeDh.LOADED) PAGES.get(PAGES.size() - 1).items().addAll(List.of(h("Distant Horizons", "Distant Horizons"),
 			choice("mcopt.shade.dh.preset", "Distant Horizons", "Distant Horizons",
 				"Distancia y detalle del terreno lejano, probados con los shaders. \"Los de DH\": usa tu configuración de Distant Horizons. Con DH, 8 a 12 chunks normales se ven y corren bien.",
@@ -397,7 +396,7 @@ public final class ShadeOptions {
 	}
 
 	public static List<ShadeOption> all() {
-		List<ShadeOption> out = new ArrayList<>(List.of(PRESET, STYLE));
+		List<ShadeOption> out = new ArrayList<>(List.of(PRESET));
 		for (Page p : PAGES) out.addAll(p.options());
 		return out;
 	}

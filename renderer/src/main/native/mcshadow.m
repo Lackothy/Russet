@@ -1,3 +1,4 @@
+// Modified for Russet: the per-encoder GPU profile (-Dmcopt.metal.trace) names the shadow cascades' passes.
 // Copyright 2026 mcopt-shade contributors. Licensed under the Apache License, Version 2.0 (LICENSE).
 //
 // Sun shadow map for the native shading pipeline (-Dmcopt.shade=true, mcopt.metal.shade.shadow.ShadowPass): owns the
@@ -411,6 +412,7 @@ int mc_shadow_render_ex(Enc *enc, Shadow *s, int layer, const void *cascade, int
 		}
 		id<MTLRenderCommandEncoder> r = [cmd renderCommandEncoderWithDescriptor:rp];
 		r.label = layer == 0 ? @"mcopt shadow cascade 0" : target == 1 ? @"mcopt shadow cascade 1 (back, part)" : @"mcopt shadow cascade 1";
+		if (profiled >= 0) mc_profile_note(enc, r, 'D', "");
 		[r setViewport:(MTLViewport) {0, 0, s->resolution, s->resolution, 0, 1}];
 		[r setDepthStencilState:s->depthWrite];
 		[r setCullMode:MTLCullModeNone];

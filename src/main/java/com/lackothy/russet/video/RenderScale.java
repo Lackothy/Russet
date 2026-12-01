@@ -25,7 +25,7 @@ public final class RenderScale {
 
     public static @Nullable Targets begin(RenderTarget full) {
         RenderTarget outline = ((LevelRendererAccess) Minecraft.getInstance().levelRenderer).russet$entityOutlineTarget();
-        int percent = Switch.ON && !broken && !Shade.ENABLED ? VideoOptions.RENDER_SCALE.get().percent : 100;
+        int percent = Switch.ON && !broken && !Shade.on() ? VideoOptions.RENDER_SCALE.get().percent : 100;
         if (percent >= 100 || full.width < 2 || full.height < 2) {
             release();
             fit(outline, full.width, full.height);

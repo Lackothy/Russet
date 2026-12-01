@@ -1,3 +1,4 @@
+// Modified for Russet: the Soft look's End sky (shade_soft.metal shadeSoftEndSkyPixel).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -21,6 +22,7 @@ fragment float4 main0(EndSkyOut in [[stage_in]], constant ShadeFrame& sf [[buffe
                       constant DynamicTransforms& dt [[buffer(MCOPT_SLOT_DynamicTransforms)]],
                       texture2d<float> Sampler0 [[texture(MCOPT_SLOT_Sampler0)]], sampler Sampler0Smplr [[sampler(MCOPT_SLOT_Sampler0)]])
 {
+	if (shadeSoft(sl)) return float4(shadeOut(shadeSoftEndSkyPixel(normalize(in.dir), sf, sl), sf, shadeExposure(sf, sg)), 1.0);
 	if (!shadeDimsLit(sf)) {
 		float4 c = Sampler0.sample(Sampler0Smplr, in.uv) * in.color * dt.ColorModulator;
 		return float4(shadeVanillaOut(c.rgb, sl), c.a);

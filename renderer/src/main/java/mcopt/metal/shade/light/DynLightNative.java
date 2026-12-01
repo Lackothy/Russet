@@ -1,3 +1,4 @@
+// Modified for Russet: mc_dl_free (the lights made again at another preset's volume count).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -35,6 +36,7 @@ final class DynLightNative {
 	private static final MethodHandle OCCUPANCY = fn("mc_dl_occupancy", null, JAVA_LONG, JAVA_LONG);
 	private static final MethodHandle FALLBACK = fn("mc_dl_fallback", JAVA_INT, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle HAS_FLOOD = fn("mc_dl_has_flood", JAVA_INT, JAVA_LONG);
+	private static final MethodHandle FREE = fn("mc_dl_free", null, JAVA_LONG);
 
 	private DynLightNative() {
 	}
@@ -48,6 +50,14 @@ final class DynLightNative {
 		if (t instanceof RuntimeException r) return r;
 		if (t instanceof Error e) throw e;
 		return new IllegalStateException(t);
+	}
+
+	static void free(long state) {
+		try {
+			FREE.invokeExact(state);
+		} catch (Throwable t) {
+			throw rethrow(t);
+		}
 	}
 
 	static long create(long ctx, long source, int bytes, int ring, int slabs, int occBytes, int irrW, int irrH, int irrD, long err, int errCap) {

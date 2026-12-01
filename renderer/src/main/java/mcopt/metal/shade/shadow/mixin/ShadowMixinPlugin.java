@@ -1,4 +1,4 @@
-// Modified for Russet: applies nothing when Switch has the renderer off.
+// Modified for Russet: applies nothing when Switch has the renderer off, and its mixins wherever the shaders are loaded (Shade.SHADOWS).
 // Copyright 2026 mcopt-shade contributors. Licensed under the Apache License, Version 2.0 (LICENSE).
 package mcopt.metal.shade.shadow.mixin;
 
@@ -13,8 +13,7 @@ public final class ShadowMixinPlugin implements IMixinConfigPlugin {
 		mcopt.metal.Profile.apply();
 	}
 
-	private static final boolean ENABLED = Boolean.getBoolean("mcopt.shade")
-		&& Boolean.parseBoolean(System.getProperty("mcopt.shade.shadows", "true")) && Boolean.parseBoolean(System.getProperty("mcopt.metal", "true"));
+	private static final boolean ENABLED = mcopt.metal.shade.Shade.SHADOWS;
 
 	private static final boolean TERRAIN_CASTERS = true;
 

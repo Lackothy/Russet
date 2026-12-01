@@ -1,3 +1,4 @@
+// Modified for Russet: the per-encoder GPU profile (-Dmcopt.metal.trace) times and names mc_xdr_pass2's pass.
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -322,8 +323,10 @@ void mc_xdr_pass2(Enc *enc, id<MTLRenderPipelineState> pso, id<MTLTexture> t0, i
 		rp.colorAttachments[1].texture = t1;
 		rp.colorAttachments[1].loadAction = MTLLoadActionDontCare;
 		rp.colorAttachments[1].storeAction = MTLStoreActionStore;
+		int prof = mc_profile_rp(enc, rp);
 		id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:rp];
 		if (label) r.label = [NSString stringWithUTF8String:label];
+		if (prof) mc_profile_note(enc, r, 'S', "");
 		[r setRenderPipelineState:pso];
 		mc_shade_bind_render(r);
 		for (int i = 0; i < count; i++) if (textures[i]) [r setFragmentTexture:textures[i] atIndex:i];

@@ -1,3 +1,5 @@
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs, and not where the Soft
+// style draws the Nether and the End (ShadeSoft.DIMS).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -99,7 +101,7 @@ public final class ShadeDims {
 	static final boolean NETHER_VANILLA_AT_PERFORMANCE = false;
 
 	public static boolean on() {
-		return DimsConfig.DIMS && !paused();
+		return DimsConfig.DIMS && mcopt.metal.shade.Shade.on() && !paused() && !mcopt.metal.shade.ShadeSoft.DIMS;
 	}
 
 	static final float NETHER_VIEW = DimsConfig.floatFlag("mcopt.shade.netherView", 0f, 0f, 100f);

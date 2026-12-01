@@ -1,5 +1,5 @@
 // Modified for Russet: water's color over its floor from LodColors.underWater, its below colour its lit floor; a snapshot of any chunk (LodSaved reads saved ones); overhangs as crowns (overhangs);
-// each column's block light at its top (glow).
+// each column's block light at its top (glow); the End's floating columns (floatDepth, LodTile.EMPTY).
 package mcopt.metal.lod;
 
 import net.minecraft.core.BlockPos;
@@ -25,7 +25,7 @@ final class LodChunks {
 	record Snapshot(int chunkX, int chunkZ, BlockState[] top, BlockState[] under, short[] height, short[] water, Holder<Biome>[] biome,
 		BlockState[] crown, BlockState[] crownLeaf, short[] crownLo, short[] crownHi, int[] crownRuns, BlockState[] trunk, BlockState[] above,
 		short[] runFrom, short[] slabTop, PalettedContainer<BlockState>[] sections, DataLayer[] sky, int secFirst,
-		int minY, byte[] glow) {
+		int minY, byte[] glow, byte @org.jspecify.annotations.Nullable [] floatDepth) {
 	}
 
 	record Summary(int chunkX, int chunkZ, short[] height, short[] water, int[] top, int[] side, int[] below, boolean[] fringe, short[] crownLo,
@@ -72,13 +72,13 @@ final class LodChunks {
 		return DEPTH_MAX;
 	}
 
-	static Snapshot snapshot(net.minecraft.world.level.chunk.ChunkAccess chunk) {
-		return snapshot(chunk, null, null);
+	static Snapshot snapshot(net.minecraft.world.level.chunk.ChunkAccess chunk, boolean floating) {
+		return snapshot(chunk, null, null, floating);
 	}
 
 	@SuppressWarnings("unchecked")
 	static Snapshot snapshot(net.minecraft.world.level.chunk.ChunkAccess chunk, DataLayer @org.jspecify.annotations.Nullable [] sky,
-		DataLayer @org.jspecify.annotations.Nullable [] block) {
+		DataLayer @org.jspecify.annotations.Nullable [] block, boolean floating) {
 		int minY = chunk.getMinY();
 		BlockState[] top = new BlockState[256], under = new BlockState[256], crown = new BlockState[256], crownLeaf = new BlockState[256];
 		short[] height = new short[256], water = new short[256], crownLo = new short[256], crownHi = new short[256];
@@ -88,7 +88,8 @@ final class LodChunks {
 		Holder<Biome>[] biome = new Holder[256];
 		short[] runFrom = RUNS ? new short[256] : null;
 		int runLo = Integer.MAX_VALUE, runHi = Integer.MIN_VALUE;
-		short[] slabTop = OVERHANGS ? new short[256] : null;
+		short[] slabTop = OVERHANGS && !floating ? new short[256] : null;
+		byte[] floatDepth = floating ? new byte[256] : null;
 		int slabLo = Integer.MAX_VALUE, slabHi = Integer.MIN_VALUE;
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		int bx0 = chunk.getPos().getMinBlockX(), bz0 = chunk.getPos().getMinBlockZ();
@@ -144,6 +145,17 @@ final class LodChunks {
 				height[i] = (short) (s.is(Blocks.SNOW) ? y : y + 1);
 				water[i] = wet;
 				under[i] = chunk.getBlockState(pos.set(px, y - 1, pz));
+				if (floatDepth != null) {
+					// Russet: the void, or the island's run down to the first air
+					if (s.isAir() || y < minY) {
+						height[i] = LodTile.EMPTY;
+						water[i] = LodTile.DRY;
+					} else {
+						int d = 1;
+						while (d < DEPTH_MAX && y - d >= minY && !chunk.getBlockState(pos.set(px, y - d, pz)).isAir()) d++;
+						floatDepth[i] = (byte) d;
+					}
+				}
 				if (runFrom != null) {
 					int from = s.is(Blocks.SNOW) ? y - 1 : y;
 					runFrom[i] = wet == LodTile.DRY ? (short) from : Short.MIN_VALUE;
@@ -195,7 +207,7 @@ final class LodChunks {
 			}
 		}
 		return new Snapshot(chunk.getPos().x(), chunk.getPos().z(), top, under, height, water, biome, crown, crownLeaf, crownLo, crownHi, crownRuns, trunk, above,
-			runFrom, slabTop, sections, light, secFirst, minY, glow(chunk, block, height, water, crown, crownHi));
+			runFrom, slabTop, sections, light, secFirst, minY, glow(chunk, block, height, water, crown, crownHi), floatDepth);
 	}
 
 	private static byte[] glow(net.minecraft.world.level.chunk.ChunkAccess chunk, DataLayer @org.jspecify.annotations.Nullable [] block, short[] height,
@@ -230,8 +242,8 @@ final class LodChunks {
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		boolean[] fringe = new boolean[256], clear = new boolean[256];
 		short[] crownHi = new short[256];
-		byte[] solidDepth = new byte[256];
-		if (s.sections != null && s.runFrom != null) {
+		byte[] solidDepth = s.floatDepth != null ? s.floatDepth : new byte[256];
+		if (s.sections != null && s.runFrom != null && s.floatDepth == null) {
 			byte[] solid = new byte[s.sections.length];
 			for (int i = 0; i < 256; i++) if (s.runFrom[i] != Short.MIN_VALUE) solidDepth[i] = (byte) solidRun(s, solid, i & 15, s.runFrom[i], i >> 4);
 		}
@@ -252,6 +264,11 @@ final class LodChunks {
 		}
 		int bx0 = s.chunkX * 16, bz0 = s.chunkZ * 16;
 		for (int i = 0; i < 256; i++) {
+			if (s.height[i] == LodTile.EMPTY) {
+				// Russet: the End's void (no colors; LodField writes LodClip.EMPTY_WORD)
+				crownHi[i] = LodTile.EMPTY;
+				continue;
+			}
 			int x = bx0 + (i & 15), z = bz0 + (i >> 4);
 			Biome b = s.biome[i].value();
 			int color = LodColors.top(s.top[i], b, x, z);

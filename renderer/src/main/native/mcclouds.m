@@ -1,3 +1,4 @@
+// Modified for Russet: the per-encoder GPU profile (-Dmcopt.metal.trace) times and names the cloud passes (profEnc).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -295,9 +296,13 @@ int mc_clouds_size(CloudState *s, Ctx *ctx, int hw, int hh, int mw, int mh, int 
 	return changed;
 }
 
+// Russet: the frame's encoder while the clouds are drawn (mc_clouds_render), for the per-encoder GPU profile
+static Enc *profEnc;
+
 static void cloudPass(id<MTLCommandBuffer> cb, id<MTLRenderPipelineState> p, id<MTLTexture> out0, id<MTLTexture> out1, NSString *label,
 	const void *params, int bytes, id<MTLTexture> const *inputs, int count, id<MTLCounterSampleBuffer> times, int sample) {
 	MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+	int prof = !times && mc_profile_rp(profEnc, rp);
 	if (times) {
 		rp.sampleBufferAttachments[0].sampleBuffer = times;
 		rp.sampleBufferAttachments[0].startOfVertexSampleIndex = MTLCounterDontSample;
@@ -315,6 +320,7 @@ static void cloudPass(id<MTLCommandBuffer> cb, id<MTLRenderPipelineState> p, id<
 	}
 	id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:rp];
 	r.label = label;
+	if (prof) mc_profile_note(profEnc, r, 'S', "");
 	[r setRenderPipelineState:p];
 	mc_shade_bind_render(r);
 	[r setFragmentBytes:params length:(NSUInteger) bytes atIndex:0];
@@ -345,6 +351,7 @@ void mc_clouds_render(Enc *enc, CloudState *s, const void *params, int bytes, in
 		id<MTLTexture> weather = (flags & 32) && s->vanilla ? s->vanilla : s->weather;
 		id<MTLCommandBuffer> cb = mc_frame_cmd(enc);
 		id<MTLDevice> dev = cb.device;
+		profEnc = enc;
 		id<MTLCounterSampleBuffer> times = nil;
 		int base = 0;
 		if (flags & 8) {
@@ -413,8 +420,10 @@ void mc_clouds_over(Enc *enc, CloudState *s, id<MTLTexture> scene, id<MTLTexture
 		rp.colorAttachments[0].texture = scene;
 		rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
 		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+		int prof = mc_profile_rp(enc, rp);
 		id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:rp];
 		r.label = @"mcopt shade: clouds over the world";
+		if (prof) mc_profile_note(enc, r, 'S', "");
 		[r setRenderPipelineState:s->over];
 		if (liveW > 0 && liveH > 0) [r setViewport:(MTLViewport) {0, 0, liveW, liveH, 0, 1}];
 		mc_shade_bind_render(r);

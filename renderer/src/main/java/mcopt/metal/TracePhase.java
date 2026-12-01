@@ -1,3 +1,4 @@
+// Modified for Russet: the phase can be the look scene's view being measured (mcopt.metal.tracePhase), once per view.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -47,7 +48,17 @@ final class TracePhase {
 		return PHASE == null ? Long.getLong("mcopt.metal.trace", -1) : -1;
 	}
 
+	/** Russet: the last view named in mcopt.metal.tracePhase that started a trace. */
+	private static String fired;
+
 	static boolean in() {
+		String view = System.getProperty("mcopt.metal.tracePhase");
+		if (view != null) {
+			view = view.toUpperCase(java.util.Locale.ROOT);
+			if (!view.endsWith(PHASE) || view.equals(fired)) return false;
+			fired = view;
+			return true;
+		}
 		if (!looked) {
 			looked = true;
 			try {

@@ -1,3 +1,5 @@
+// Modified for Russet: released, for the shaders switched off while the game runs; no lean Nether variants under Soft; the stage
+// libraries made again for settings read again (reread).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -37,7 +39,7 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
 public final class ShadeTerrain {
-	public static final boolean ON = Shade.ENABLED;
+	public static final boolean ON = Shade.INSTALLED;
 	public static final boolean LIT = true;
 	private static final int TRANSLUCENT = 1 << 16;
 	private static final Map<Integer, CompletableFuture<Long>> LIBRARIES = new ConcurrentHashMap<>();
@@ -78,6 +80,25 @@ public final class ShadeTerrain {
 		}
 		ShadeTerrain.own = own;
 		prewarm();
+	}
+
+	public static void reread() {
+		List<CompletableFuture<Long>> old = new ArrayList<>(LIBRARIES.values());
+		LIBRARIES.clear();
+		prewarmed = false;
+		frames = 0;
+		mcopt.metal.own.OwnTerrain terrain = mcopt.metal.own.OwnTerrain.get();
+		if (terrain != null && own != 0) terrain.restage();
+		mcopt.metal.shade.ShadeLive.later(() -> {
+			for (CompletableFuture<Long> f : old) {
+				Long lib = f.getNow(0L);
+				if (lib != null && lib != 0) MetalBridge.release(lib);
+			}
+		});
+	}
+
+	public static void released() {
+		own = 0;
 	}
 
 	private static java.lang.foreign.MemorySegment native_(String name) {
@@ -170,9 +191,9 @@ public final class ShadeTerrain {
 		sets.add(new int[] {1, tag & (ShadeMsl.LEAN_TERRAIN | ShadeMsl.LEAN_WATER)});
 		if (ShadeLean.ON) {
 			for (int t = 7; t >= 0; t--) sets.add(new int[] {0, t});
-			for (int t = 0; t < 4; t++) sets.add(new int[] {0, ShadeMsl.LEAN_NETHER | t << 1});
+			if (!ShadeConfig.SOFT_DIMS) for (int t = 0; t < 4; t++) sets.add(new int[] {0, ShadeMsl.LEAN_NETHER | t << 1});
 			for (int t = 7; t >= 0; t--) sets.add(new int[] {1, t});
-			for (int t = 0; t < 4; t++) sets.add(new int[] {1, ShadeMsl.LEAN_NETHER | t << 1});
+			if (!ShadeConfig.SOFT_DIMS) for (int t = 0; t < 4; t++) sets.add(new int[] {1, ShadeMsl.LEAN_NETHER | t << 1});
 			boolean dev = !ShadeLean.DEV_DEFINES.isEmpty();
 			for (int t = 0; t < 4; t++) {
 				int b = ShadeMsl.LEAN_OW | t << 1;

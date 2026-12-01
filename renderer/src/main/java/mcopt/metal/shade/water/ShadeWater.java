@@ -1,3 +1,5 @@
+// Modified for Russet: follows Shade.INSTALLED (the shaders loaded, as they can be switched while the game runs) where it read Shade.ENABLED;
+// the preset's reflections and wave bake, the style and glossy glass read again (reread), the module's own passes made again with them.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -23,31 +25,31 @@ import org.lwjgl.system.MemoryUtil;
 
 public final class ShadeWater {
 	public static final boolean MODULE = Boolean.parseBoolean(System.getProperty("mcopt.shade.water", "true"));
-	public static final boolean ON = Shade.ENABLED && MODULE;
+	public static final boolean ON = Shade.INSTALLED && MODULE;
 	public static final boolean SSR = Boolean.parseBoolean(System.getProperty("mcopt.shade.ssr", "true"));
-	public static final boolean SSR_QUAD = Boolean.parseBoolean(System.getProperty("mcopt.shade.ssrQuad", Shade.TIER >= 3 ? "false" : "true"));
-	public static final int SSR_STEPS = Math.clamp(Integer.getInteger("mcopt.shade.ssrSteps", new int[] {16, 24, 24, 32}[Shade.TIER]), 4, 64);
+	public static volatile boolean SSR_QUAD = Boolean.parseBoolean(System.getProperty("mcopt.shade.ssrQuad", Shade.TIER >= 3 ? "false" : "true"));
+	public static volatile int SSR_STEPS = Math.clamp(Integer.getInteger("mcopt.shade.ssrSteps", new int[] {16, 24, 24, 32}[Shade.TIER]), 4, 64);
 	public static final float SSR_DIST = Math.clamp(floatProperty("mcopt.shade.ssrDist", 512f), 8f, 1024f);
 	public static final float WAVES = Math.clamp(floatProperty("mcopt.shade.waterWaves", 1f), 0f, 4f);
 	public static final boolean CAUSTICS = Boolean.parseBoolean(System.getProperty("mcopt.shade.caustics", "true"));
 	public static final boolean FOAM = Boolean.parseBoolean(System.getProperty("mcopt.shade.waterFoam", "true"));
 	public static final float REFLECT = Math.clamp(floatProperty("mcopt.shade.waterReflect", 1f), 0f, 2f);
-	public static final boolean GLOSSY = Boolean.parseBoolean(System.getProperty("mcopt.shade.glossy", "false"));
+	public static volatile boolean GLOSSY = Boolean.parseBoolean(System.getProperty("mcopt.shade.glossy", "false"));
 	public static final boolean BAKE = Boolean.parseBoolean(System.getProperty("mcopt.shade.waterBake", "true"));
-	public static final int BAKE_SIZE = Integer.getInteger("mcopt.shade.waterBakeSize", Shade.TIER >= 2 ? 1024 : 512) >= 1024 ? 1024 : 512;
+	public static volatile int BAKE_SIZE = Integer.getInteger("mcopt.shade.waterBakeSize", Shade.TIER >= 2 ? 1024 : 512) >= 1024 ? 1024 : 512;
 	public static final boolean SSR_PREV = Boolean.parseBoolean(System.getProperty("mcopt.shade.ssrPrev", "true"));
 	public static final boolean DETAIL = Boolean.parseBoolean(System.getProperty("mcopt.shade.waterDetail", "true"));
 	public static final int DETAIL_SIZE = Integer.getInteger("mcopt.shade.waterDetailSize", 256) >= 512 ? 512 : 256;
-	private static final boolean DETAIL_EXTRAS = Boolean.parseBoolean(System.getProperty("mcopt.shade.waterDetailExtras",
+	private static volatile boolean DETAIL_EXTRAS = Boolean.parseBoolean(System.getProperty("mcopt.shade.waterDetailExtras",
 		String.valueOf(!"m21".equals(System.getProperty("mcopt.shade.water.style", "photon")))));
 	private static final String PATTERN_FAR = System.getProperty("mcopt.shade.waterPatternFar", "0.075");
-	private static final int DETAIL_FAR = Math.clamp(Integer.getInteger("mcopt.shade.waterDetailFar",
+	private static volatile int DETAIL_FAR = Math.clamp(Integer.getInteger("mcopt.shade.waterDetailFar",
 		"m21".equals(System.getProperty("mcopt.shade.water.style", "photon")) ? 96 : 112), 32, 512);
 	public static final boolean SSR_EDGE = Boolean.parseBoolean(System.getProperty("mcopt.shade.ssrEdge", "true"));
 	public static final boolean EDGE_REFL = Boolean.parseBoolean(System.getProperty("mcopt.shade.water.edgeRefl", "true"));
 	public static final float SSR_THICK = Math.clamp(floatProperty("mcopt.shade.water.ssrThick", 3f), 0.5f, 8f);
 	public static final boolean SSR_BEHIND = Boolean.parseBoolean(System.getProperty("mcopt.shade.water.ssrBehind", "true"));
-	public static final boolean SMOOTH = !"m21".equals(System.getProperty("mcopt.shade.water.style", "photon"));
+	public static volatile boolean SMOOTH = !"m21".equals(System.getProperty("mcopt.shade.water.style", "photon"));
 	static final float CALM = Math.clamp(floatProperty("mcopt.shade.water.calm", 0.55f), 0.05f, 2f);
 	static final float RIPPLE = Math.clamp(floatProperty("mcopt.shade.water.ripple", 2.0f), 0f, 3f);
 	public static final boolean GLINT_GRAZE = Boolean.parseBoolean(System.getProperty("mcopt.shade.waterGlintGraze", "true"));
@@ -119,21 +121,52 @@ public final class ShadeWater {
 		return b.append(ShadeMsl.resource("water.metal")).append('\n').toString();
 	}
 
+	public static void reread() {
+		SSR_QUAD = Boolean.parseBoolean(System.getProperty("mcopt.shade.ssrQuad", Shade.TIER >= 3 ? "false" : "true"));
+		SSR_STEPS = Math.clamp(Integer.getInteger("mcopt.shade.ssrSteps", new int[] {16, 24, 24, 32}[Shade.TIER]), 4, 64);
+		GLOSSY = Boolean.parseBoolean(System.getProperty("mcopt.shade.glossy", "false"));
+		BAKE_SIZE = Integer.getInteger("mcopt.shade.waterBakeSize", Shade.TIER >= 2 ? 1024 : 512) >= 1024 ? 1024 : 512;
+		DETAIL_EXTRAS = Boolean.parseBoolean(System.getProperty("mcopt.shade.waterDetailExtras",
+		String.valueOf(!"m21".equals(System.getProperty("mcopt.shade.water.style", "photon")))));
+		DETAIL_FAR = Math.clamp(Integer.getInteger("mcopt.shade.waterDetailFar",
+		"m21".equals(System.getProperty("mcopt.shade.water.style", "photon")) ? 96 : 112), 32, 512);
+		SMOOTH = !"m21".equals(System.getProperty("mcopt.shade.water.style", "photon"));
+		long[] old = {library, bakePso, bakeDetailPso};
+		library = bakePso = bakeDetailPso = 0;
+		bakeFailed = bakedOnce = false;
+		hzStale = state != 0;
+		mcopt.metal.shade.ShadeLive.later(() -> {
+			for (long h : old) if (h != 0) mcopt.metal.MetalBridge.release(h);
+		});
+	}
+
+	/** Russet: the coarse depth's pipeline is from an old library (reread). */
+	private static boolean hzStale;
+
+	private static void hz() {
+		if (!SSR) return;
+		try {
+			long t0 = mcopt.metal.shade.ShadeCompile.now();
+			WaterNative.setHz(state, mcopt.metal.shade.ShadeRender.pipeline(library(), "shade_fs_vs", "shade_water_hz_fs", mcopt.metal.shade.ShadeRender.R32F,
+				mcopt.metal.shade.ShadeRender.BLEND_NONE));
+			mcopt.metal.shade.ShadeCompile.setup("water", t0);
+		} catch (Throwable e) {
+			System.out.println("[mcopt] shade: water coarse depth failed, SSR finds nothing: " + e);
+		}
+	}
+
 	private static boolean ready(long ctx) {
-		if (state != 0) return true;
+		if (state != 0) {
+			if (hzStale) {
+				hzStale = false;
+				hz();
+			}
+			return true;
+		}
 		if (failed || ctx == 0) return false;
 		try {
 			state = WaterNative.create(ctx);
-			if (SSR) {
-				try {
-					long t0 = mcopt.metal.shade.ShadeCompile.now();
-					WaterNative.setHz(state, mcopt.metal.shade.ShadeRender.pipeline(library(), "shade_fs_vs", "shade_water_hz_fs", mcopt.metal.shade.ShadeRender.R32F,
-						mcopt.metal.shade.ShadeRender.BLEND_NONE));
-					mcopt.metal.shade.ShadeCompile.setup("water", t0);
-				} catch (Throwable e) {
-					System.out.println("[mcopt] shade: water coarse depth failed, SSR finds nothing: " + e);
-				}
-			}
+			hz();
 			System.out.println("[mcopt] shade: water on (ssr " + SSR + (SSR_QUAD ? " quad" : "") + ", " + SSR_STEPS + " steps, " + SSR_DIST + " blocks; waves " + WAVES
 				+ ", detail " + DETAIL + ", ssr edges " + SSR_EDGE + ", real-time clock " + CLOCK + ", caustics " + CAUSTICS + ", foam " + FOAM + ", glossy " + GLOSSY + ", prev-frame reflections " + SSR_PREV + ", baked waves " + BAKE + ", glint graze " + GLINT_GRAZE + ", edge reflections " + EDGE_REFL + ", style " + (SMOOTH ? "photon (calm " + CALM + ", ripple " + RIPPLE + ")" : "m21") + ")");
 		} catch (Throwable e) {

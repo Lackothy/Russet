@@ -1,3 +1,4 @@
+// Modified for Russet: the Soft look lights the Nether and the End too (shadeLitSoft, shadeSoftFog), the End with its light's shadows.
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -47,11 +48,11 @@ static float4 shadeEntityShade(float4 vanilla, float4 albedoSrgb, float4 overlay
                                constant ShadeFrame &f, constant ShadeLook &L, constant ShadeGpu &g, constant ShadeResources &R SHADE_ENT_DL_PARAMS) {
 	float3 dpx = dfdx(p), dpy = dfdy(p);
 #ifdef MCOPT_HAND
-	if (f.flags.x != SHADE_DIM_OVERWORLD || shadeDev(f, SHADE_DEV_FLAT_LIGHT)) return vanilla;
+	if ((f.flags.x != SHADE_DIM_OVERWORLD && !shadeSoft(L)) || shadeDev(f, SHADE_DEV_FLAT_LIGHT)) return vanilla;
 	const bool dimsLit = false;
 #else
 	bool dimsLit = f.flags.x != SHADE_DIM_OVERWORLD && shadeDimsLit(f);
-	if ((f.flags.x != SHADE_DIM_OVERWORLD && !dimsLit) || shadeDev(f, SHADE_DEV_FLAT_LIGHT)) return float4(shadeVanillaOut(vanilla.rgb, L), vanilla.a);
+	if ((f.flags.x != SHADE_DIM_OVERWORLD && !dimsLit && !shadeSoft(L)) || shadeDev(f, SHADE_DEV_FLAT_LIGHT)) return float4(shadeVanillaOut(vanilla.rgb, L), vanilla.a);
 #endif
 	float3 n;
 	bool thin = kind == SHADE_ENT_PARTICLE;
@@ -88,7 +89,7 @@ static float4 shadeEntityShade(float4 vanilla, float4 albedoSrgb, float4 overlay
 #else
 		float3 ps = p;
 #endif
-		shadow = sky <= 0.3h ? half(1.0) : shadeShadow(shadowMap, cmp, f, ps, hn, thin);
+		shadow = sky <= 0.3h && !(f.flags.x == SHADE_DIM_END && shadeSoft(L)) ? half(1.0) : shadeShadow(shadowMap, cmp, f, ps, hn, thin);
 #ifndef MCOPT_HAND
 		if (sky > 0.3h) shadow *= half(shadeCloudShadow(p, L, R.cloudShadow));
 #endif

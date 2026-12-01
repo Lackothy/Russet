@@ -1,3 +1,5 @@
+// Modified for Russet: mc_profile_note (the per-encoder GPU profile names the shaders' passes).
+// Shared between mcmetal.m (the backend), mcterrain.m (terrain culling) and mcprobe.m (the debug visibility probe).
 #import <Metal/Metal.h>
 
 typedef struct {
@@ -50,6 +52,10 @@ id<MTLCommandBuffer> mc_pre(Enc *enc);
 id<MTLComputeCommandEncoder> mc_pre_compute(Enc *enc);
 id<MTLComputeCommandEncoder> mc_profiled_compute(Enc *enc, id<MTLCommandBuffer> c, MTLDispatchType type);
 id<MTLBlitCommandEncoder> mc_profiled_blit(Enc *enc, id<MTLCommandBuffer> c);
+// Russet: names the profile group just opened after encoder e (kind 'S' a shader pass, 'D' a shadow cascade; info after the label).
+void mc_profile_note(Enc *enc, id e, char kind, const char *info);
+// Russet: render pass rp samples into the profile's next group while a submit is profiled (1 if so).
+int mc_profile_rp(Enc *enc, MTLRenderPassDescriptor *rp);
 int mc_last_compute_group(void);
 void mc_pre_end_encoders(Enc *enc);
 id<MTLComputeCommandEncoder> mc_render_suspend(Enc *enc);

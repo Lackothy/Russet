@@ -1,3 +1,6 @@
+// Modified for Russet: the view direction for the Soft look's light through leaves (shadeLit2); the Soft look lights and fogs the
+// Nether and the End itself (shadeLitSoft, shadeSoftFog), the End with its light's shadow map; the water has the player's
+// settings without HDR too (wi.user).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -190,6 +193,9 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 	if (in.fragCoord.x < -float(SHADE_OWN_NONCE)) discard_fragment();
 #endif
 	if (SO_CUTOUT && color.a < SO_CUTOUT_LIMIT) discard_fragment();
+#ifdef SHADE_OWN_TRANSLUCENT
+	if (sf.flags.w == 33) return float4(0.02, 0.05, 0.1, 1.0);
+#endif
 	float2 envFog = float2(fog.FogEnvironmentalStart, fog.FogEnvironmentalEnd), renderFog = float2(fog.FogRenderDistanceStart, fog.FogRenderDistanceEnd);
 	float4 fogColor = float4(fog.FogColor);
 #define SHADE_FOG_VALUE (max(shadeVanillaFog(p, envFog, renderFog), 1.0 - float(fade)))
@@ -205,7 +211,7 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 #elif defined(SHADE_LEAN_NETHER)
 	const bool dims = true;
 #else
-	bool dims = sf.flags.x != SHADE_DIM_OVERWORLD;
+	bool dims = sf.flags.x != SHADE_DIM_OVERWORLD && !shadeSoft(sl);
 #endif
 	if (dims && !shadeDimsLit(sf)) {
 		float2 lightUv = clamp(float2(in.shadeLight) * (240.0 / 256.0) + 0.5 / 16.0, float2(0.5 / 16.0), float2(15.5 / 16.0));
@@ -290,7 +296,10 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 #endif
 	float3 radiance;
 #ifdef SHADE_WATER
-	if (waterFull) {
+	if (waterFull && debug == 30) {
+		radiance = float3(0.02, 0.05, 0.1);
+		alpha = 1.0;
+	} else if (waterFull) {
 		half3 up = half3(0.0h, 1.0h, 0.0h);
 		ShadeWaterIn wi;
 		wi.p = p;
@@ -328,6 +337,7 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 		}
 #endif
 		wi.exposure = ex;
+		wi.user = &sl;
 #ifdef MCOPT_HDR
 #ifdef SHADE_SSR_PREV
 		wi.prevExposure = sl.ssr.x > 0.5 ? sg.exposure.z : 0.0;
@@ -346,7 +356,7 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 		wi.fog = SHADE_CAMERA_UNDERWATER(sf) ? shadeWaterDisplayRadiance(half3(sf.fogColor.rgb), ex) : float3(0.0);
 		texture2d<half> prevScene = sceneCopy;
 #endif
-		radiance = shadeWaterSurface(wi, sf, wp, skyLut, skyLutSmplr, sceneCopy, depthCopy, prevScene, waterWaves, waterCoarse);
+		radiance = debug == 31 ? wi.lit * 0.1 : shadeWaterSurface(wi, sf, wp, skyLut, skyLutSmplr, sceneCopy, depthCopy, prevScene, waterWaves, waterCoarse);
 #if defined(SHADE_WAVE_BAKE) && !defined(SHADE_LEAN_NOFALLS)
 		if (shadeWaterIsFall(float(n.y), sl.bloom.w, wp)) radiance = mix(radiance, wi.lit * 0.55, shadeWaterFallFoam(p, float3(n), waterFootprint, sl.bloom.w, sf));
 #endif
@@ -386,7 +396,8 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 #else
 		half3 wetAlbedo = albedo;
 #endif
-		radiance = shadeLit2(wetAlbedo, materialN, dims ? half(0.0) : skyLight, blockLight, dims ? half(0.0) : shadow, thin, foliage, sf, sl);
+		radiance = shadeLit2(wetAlbedo, materialN, dims ? half(0.0) : skyLight, blockLight, dims ? half(0.0) : shadow, thin, foliage, sf, sl,
+			p / max(length(p), 1e-4));
 		if (dims) radiance += shadeLitDimsExtra(wetAlbedo, materialN, shadow, thin, foliage, p, sf, sl);
 #ifdef SHADE_DYNLIGHT
 		radiance += float3(wetAlbedo) * sf.ambientBlock.xyz * shadeDynamicLightsVol(dl, dlIrr, dlDir, p, float3(materialN), thin, blockLight);

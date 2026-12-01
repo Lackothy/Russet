@@ -1,3 +1,5 @@
+// Modified for Russet: follows Shade.INSTALLED (the shaders loaded, as they can be switched while the game runs) where it read Shade.ENABLED;
+// no aurora (the shaders draw only the Soft style, which has none).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -18,20 +20,14 @@ package mcopt.metal.shade.dims;
 import java.util.Locale;
 import mcopt.metal.shade.Live;
 import mcopt.metal.shade.Shade;
-import mcopt.metal.shade.ShadeSettings;
 import mcopt.metal.shade.ShadeConfig;
 
 public final class DimsConfig {
-	public static final boolean MODULE = Shade.ENABLED && flag("mcopt.shade.skydims", true);
+	public static final boolean MODULE = Shade.INSTALLED && flag("mcopt.shade.skydims", true);
 	public static final boolean DIMS = MODULE && ShadeConfig.HDR && flag("mcopt.shade.dims", true);
-	public static final int AURORA = MODULE ? switch (System.getProperty("mcopt.shade.aurora", "auto").trim().toLowerCase(Locale.ROOT)) {
-		case "off", "false" -> 0;
-		case "always", "on", "true" -> 2;
-		case "rare" -> 3;
-		default -> 1;
-	} : 0;
+	public static final int AURORA = 0;
 	public static int aurora() {
-		return MODULE ? ShadeSettings.aurora() : 0;
+		return AURORA;
 	}
 	public static final boolean MEDIA = MODULE && ShadeConfig.HDR && flag("mcopt.shade.media", true);
 	public static final boolean END_SHADOWS = DIMS && flag("mcopt.shade.endShadows", true);

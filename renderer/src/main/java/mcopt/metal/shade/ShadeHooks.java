@@ -1,3 +1,4 @@
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -22,6 +23,6 @@ public final class ShadeHooks {
 	}
 
 	public static void beforeHand(RenderTarget main) {
-		if (ShadeConfig.HDR) ShadePost.beforeHand(main);
+		if (ShadeConfig.HDR && Shade.on()) ShadePost.beforeHand(main);
 	}
 }

@@ -1,4 +1,5 @@
-// Modified for Russet: the dynamic resolution aims no higher than the screen's refresh rate.
+// Modified for Russet: the dynamic resolution aims no higher than the screen's refresh rate, and starts over in the preset's range
+// when the preset changes while the game runs (reread).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -33,7 +34,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 public final class ShadeTaa {
-	public static final boolean ON = Shade.ENABLED && TaaConfig.ENABLED;
+	public static final boolean ON = Shade.INSTALLED && TaaConfig.ENABLED;
 	private static final double TELEPORT = 8;
 	private static final long GAP_NANOS = 500_000_000L;
 	private static final int PARAMS = 304;
@@ -42,7 +43,7 @@ public final class ShadeTaa {
 	private static boolean failed;
 	private static boolean hdrInput = mcopt.metal.shade.ShadeConfig.HDR;
 	private static final boolean FIXED_FOR_DH = mcopt.metal.DhCompat.loaded();
-	private static final DynamicResolution DRS = new DynamicResolution(TaaConfig.SCALE, TaaConfig.SCALE_MIN, TaaConfig.SCALE_MAX, TaaConfig.DRS_FPS);
+	private static volatile DynamicResolution DRS = new DynamicResolution(TaaConfig.SCALE, TaaConfig.SCALE_MIN, TaaConfig.SCALE_MAX, TaaConfig.DRS_FPS);
 	private static boolean drsLast = TaaConfig.DRS;
 
 	private final Object encoder;
@@ -131,6 +132,12 @@ public final class ShadeTaa {
 	public static void setHdrInput(boolean hdr) {
 		if (instance != null && hdr != hdrInput) throw new IllegalStateException("ShadeTaa.setHdrInput after setup");
 		hdrInput = hdr;
+	}
+
+	/** Russet: a new preset's range (TaaConfig.reread): the controller starts over in it at its start scale. */
+	static void reread() {
+		DRS = new DynamicResolution(TaaConfig.SCALE, TaaConfig.SCALE_MIN, TaaConfig.SCALE_MAX, TaaConfig.DRS_FPS);
+		drsLast = TaaConfig.DRS;
 	}
 
 	public static void gpuFrame(double start, double end) {

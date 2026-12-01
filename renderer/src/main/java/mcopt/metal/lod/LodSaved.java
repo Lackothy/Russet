@@ -163,7 +163,7 @@ final class LodSaved {
 				this.level.palettedContainerFactory(), null);
 			chunk.setPersistedStatus(data.chunkStatus());
 			Heightmap.primeHeightmaps(chunk, EnumSet.of(Heightmap.Types.WORLD_SURFACE));
-			sum = LodChunks.summarize(LodChunks.snapshot(chunk, sky, block));
+			sum = LodChunks.summarize(LodChunks.snapshot(chunk, sky, block, this.field.noise.floating));
 		} catch (RuntimeException e) {
 			this.skip(pos, e.toString());
 			return;

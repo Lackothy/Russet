@@ -1,6 +1,7 @@
 // Modified for Russet: the world's far terrain is let go when LodConfig turns it off, and built again when its settings change;
-// CompFrame carries look (grain, distance shading, where the real terrain ends) and glow (far lights at night); the world's saved chunks
-// are read in (LodSaved).
+// CompFrame carries look (grain, distance shading, where the real terrain ends), glow (far lights at night), soft (the shaders' Soft
+// style, ShadeSoft.far) and water (far water as the shaders draw water); the world's saved chunks are read in (LodSaved); none in the
+// End without the mesh (LodNoise.of), whose floating columns have a cache of their own; -Dmcopt.lod.skipDraw leaves the draw out (measurement).
 package mcopt.metal.lod;
 
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -37,7 +38,7 @@ public final class Lod {
 	private static final boolean SODIUM = FabricLoader.getInstance().isModLoaded("sodium");
 	private static final int MAX_LEVELS = 12;
 	static final int COL_FRAME_BYTES = 10 * 16 + MAX_LEVELS * 32;
-	static final int COMP_FRAME_BYTES = 64 + 13 * 16 + 16 * 16;
+	static final int COMP_FRAME_BYTES = 64 + 13 * 16 + 16 * 16 + 6 * 16 + 5 * 16;
 	private static final int MASK_MAX = 128;
 	private static final int RING = 4;
 
@@ -113,6 +114,9 @@ public final class Lod {
 			if (LodTaaTile.CODES) src = "#define SEAM_TAA_TILE 1\n" + src;
 			if (Boolean.getBoolean("mcopt.lod.thinTex")) src = "#define SEAM_THIN_TEX 1\n" + src;
 			if (Boolean.getBoolean("mcopt.lod.thin")) src = "#define SEAM_THIN 1\n#define SEAM_CROWN_LEVELS " + Math.max(1, LodConfig.CROWN_LEVELS) + "\n" + src;
+			for (String d : System.getProperty("mcopt.lod.defines", "").split(",")) {
+				if (!d.isBlank()) src = "#define " + d.replace('=', ' ') + "\n" + src;
+			}
 			return src;
 		} catch (IOException e) {
 			throw new IllegalStateException(e);
@@ -328,14 +332,16 @@ public final class Lod {
 		if (sl == null) return;
 		LodNoise noise = LodNoise.of(sl);
 		if (noise == null) {
-			System.out.println("mcopt-lod: no far terrain in " + level.dimension().identifier() + " (not noise-generated, or a ceiling)");
+			System.out.println("mcopt-lod: no far terrain in " + level.dimension().identifier() + " (not noise-generated, a ceiling, or floating islands without -Dmcopt.lod.render=mesh)");
 			return;
 		}
 		Path root = LodConfig.CACHE_DIR != null ? Path.of(LodConfig.CACHE_DIR) : mc.gameDirectory.toPath().resolve("mcopt-lod");
 		String save = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize().getFileName().toString();
 		Path cache = root.resolve(save).resolve(level.dimension().identifier().getNamespace() + "_" + level.dimension().identifier().getPath());
 		if (LodConfig.CROWN_LEVELS != 1 || LodConfig.TREE_LEVELS != 1) cache = cache.resolve("c" + LodConfig.CROWN_LEVELS + "t" + LodConfig.TREE_LEVELS);
-		this.clip = new LodClip(this.ctx, LodConfig.N, LodConfig.reachBlocks());
+		// Russet: floating columns (the End) apart from the solid ones cached there before
+		if (noise.floating) cache = cache.resolve("floating1");
+		this.clip = new LodClip(this.ctx, LodConfig.N, LodConfig.reachBlocks(), noise.floating);
 		if (LodConfig.MESH) this.mesh = new LodMesh(this.ctx, this.clip);
 		if (this.mesh != null && LodPk.ENABLED) {
 			if (LodMesh.FENCES) System.out.println("mcopt-lod: -Dmcopt.lod.pk ignores -Dmcopt.lod.meshFences");
@@ -384,7 +390,7 @@ public final class Lod {
 		}
 		this.partNanos[2] += System.nanoTime() - t2;
 		boolean probeOn = this.probe(start);
-		if (!LodConfig.DRAW || !probeOn || !MetalBridge.inRenderPass(this.encoder)) {
+		if (!LodConfig.DRAW || !probeOn || !MetalBridge.inRenderPass(this.encoder) || Boolean.getBoolean("mcopt.lod.skipDraw")) {
 			this.statCpuNanos += System.nanoTime() - start;
 			this.sample(w, start);
 			if (LodConfig.STATS) this.stats(w);
@@ -726,15 +732,28 @@ public final class Lod {
 		MemoryUtil.memPutFloat(c + 148, this.fogEnd);
 		MemoryUtil.memPutFloat(c + 152, this.envStart);
 		MemoryUtil.memPutFloat(c + 156, this.envEnd);
-		float[] sky = this.skyLight();
+		// Russet: with the shaders' Soft style, its light on each face, its fog and its tone curve (compSoftFog), else the game's
+		float[] soft = mcopt.metal.shade.ShadeSoft.far();
+		float[] sky = soft != null ? soft : this.skyLight();
 		MemoryUtil.memPutFloat(c + 160, sky[0]);
 		MemoryUtil.memPutFloat(c + 164, sky[1]);
 		MemoryUtil.memPutFloat(c + 168, sky[2]);
 		MemoryUtil.memPutFloat(c + 172, 1);
-		MemoryUtil.memPutFloat(c + 176, 1.0F);
-		MemoryUtil.memPutFloat(c + 180, 0.5F);
-		MemoryUtil.memPutFloat(c + 184, 0.8F);
-		MemoryUtil.memPutFloat(c + 188, 0.6F);
+		MemoryUtil.memPutFloat(c + 176, soft != null ? soft[3] : 1.0F);
+		MemoryUtil.memPutFloat(c + 180, soft != null ? soft[4] : 0.5F);
+		MemoryUtil.memPutFloat(c + 184, soft != null ? soft[5] : 0.8F);
+		MemoryUtil.memPutFloat(c + 188, soft != null ? soft[6] : 0.6F);
+		for (int i = 0; i < 24; i++) MemoryUtil.memPutFloat(c + 528 + i * 4, soft != null ? soft[7 + i] : 0.0F);
+		for (int i = 0; i < 12; i++) MemoryUtil.memPutFloat(c + 624 + i * 4, soft != null ? soft[31 + i] : 0.0F);
+		int texture = LodColors.waterTexture();
+		MemoryUtil.memPutFloat(c + 672, ((texture >> 16) & 255) / 255.0F);
+		MemoryUtil.memPutFloat(c + 676, ((texture >> 8) & 255) / 255.0F);
+		MemoryUtil.memPutFloat(c + 680, (texture & 255) / 255.0F);
+		MemoryUtil.memPutFloat(c + 684, soft != null ? soft[43] : 0.0F);
+		MemoryUtil.memPutFloat(c + 688, clip.crownLevels);
+		MemoryUtil.memPutFloat(c + 692, soft != null ? soft[44] : 0.0F);
+		MemoryUtil.memPutFloat(c + 696, 0.0F);
+		MemoryUtil.memPutFloat(c + 700, 0.0F);
 		Vector4d q = this.m.transform(new Vector4d(this.forward.x * dMin * 0.5, this.forward.y * dMin * 0.5, this.forward.z * dMin * 0.5, 1));
 		MemoryUtil.memPutFloat(c + 192, (float) Math.clamp(q.z / q.w, 0, 1));
 		MemoryUtil.memPutFloat(c + 196, LodConfig.NEAR_DETAIL ? 1 : 0);

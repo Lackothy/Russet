@@ -1,3 +1,4 @@
+// Modified for Russet: the switch applies at once where it can (ShadeLive), else at the next start; named Russet Shaders.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -36,19 +37,19 @@ public final class ShadeToggle {
 	}
 
 	public static boolean target() {
-		return pending != null ? pending : Shade.ENABLED;
+		return pending != null ? pending : Shade.wanted();
 	}
 
 	public static Component label() {
 		String state = target() ? ShadeLang.t("Sí", "On") : ShadeLang.t("No", "Off");
-		String later = target() != Shade.ENABLED ? ShadeLang.t(" (al reiniciar)", " (after restart)") : "";
-		return Component.literal("Shaders: " + state + later);
+		String later = target() != Shade.wanted() ? ShadeLang.t(" (al reiniciar)", " (after restart)") : "";
+		return Component.literal("Russet Shaders: " + state + later);
 	}
 
 	public static Tooltip tooltip() {
 		return Tooltip.create(Component.literal(ShadeLang.t(
-			"No: el juego usa mcopt 0.3 tal cual (Metal sin efectos, más FPS). Sí: los shaders. Se aplica al reiniciar el juego; tus ajustes se conservan.",
-			"Off: the game runs plain mcopt 0.3 (Metal without effects, more FPS). On: the shaders. Applies after restarting the game; your settings are kept.")));
+			"No: el juego usa mcopt 0.3 tal cual (Metal sin efectos, más FPS). Sí: los shaders. Se aplica al momento (los recursos se recargan); tus ajustes se conservan.",
+			"Off: the game runs plain mcopt 0.3 (Metal without effects, more FPS). On: the shaders. Applies at once (the resources reload); your settings are kept.")));
 	}
 
 	public static Button button(Path gameDir) {
@@ -73,8 +74,9 @@ public final class ShadeToggle {
 			if (!found) lines.add("mcopt.shade=" + on);
 			Files.createDirectories(file.getParent());
 			Files.write(file, lines, StandardCharsets.UTF_8);
-			pending = on;
-			System.out.println("[mcopt] shade: mcopt.shade=" + on + " written to " + file + " (applies at the next start)");
+			boolean now = ShadeLive.set(on);
+			pending = now ? null : on;
+			System.out.println("[mcopt] shade: mcopt.shade=" + on + " written to " + file + (now ? "" : " (applies at the next start)"));
 		} catch (IOException e) {
 			System.out.println("[mcopt] shade: could not write mcopt.shade: " + e);
 		}

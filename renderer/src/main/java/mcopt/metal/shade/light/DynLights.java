@@ -1,3 +1,5 @@
+// Modified for Russet: the lights only while the shaders draw (Shade.on), as they can be switched while the game runs; made again
+// with another preset's volume count (reread).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -60,7 +62,7 @@ public final class DynLights {
 	public static final boolean HAND_LIGHT = ON && DynLightConfig.HAND;
 
 	public static boolean handLight() {
-		return ON && DynLightConfig.hand();
+		return ON && Shade.on() && DynLightConfig.hand();
 	}
 	static final int MAX = 64, GRID_X = 16, GRID_Y = 12, GRID_Z = 16, CELL = 8;
 	static final double CUT = 2.0;
@@ -72,6 +74,8 @@ public final class DynLights {
 
 	private static long state;
 	private static boolean failed, fallback;
+	/** Russet: the visibility volumes the state was made with. */
+	private static int madeVolumes;
 	private static long occAddress;
 	private static int occUploaded = Integer.MIN_VALUE;
 	private static final ByteBuffer[] ring = new ByteBuffer[RING];
@@ -90,6 +94,25 @@ public final class DynLights {
 	private static double camX, camY, camZ;
 	private static int volumesLastFrame, volumesComputed;
 	private static long cpuNanos;
+
+	static void reread() {
+		if (state == 0 || madeVolumes == DynLightConfig.VOLUMES) return;
+		long old = state, occ = occAddress, vis = visParams;
+		state = 0;
+		occAddress = visParams = 0;
+		occUploaded = Integer.MIN_VALUE;
+		for (Src s : SOURCES.values()) s.slab = -1;
+		java.util.Arrays.fill(SLAB_USED, false);
+		irrBox[0] = irrBox[1] = irrBox[2] = 0;
+		irrBox[3] = IRR_X - 1;
+		irrBox[4] = IRR_Y - 1;
+		irrBox[5] = IRR_Z - 1;
+		mcopt.metal.shade.ShadeLive.later(() -> {
+			DynLightNative.free(old);
+			MemoryUtil.nmemFree(occ);
+			MemoryUtil.nmemFree(vis);
+		});
+	}
 
 	static final class Src {
 		final long key;
@@ -127,7 +150,8 @@ public final class DynLights {
 				long err = stack.nmalloc(1, 4096);
 				MemoryUtil.memPutByte(err, (byte) 0);
 				long t0 = mcopt.metal.shade.ShadeCompile.now();
-				state = DynLightNative.create(ctx, MemoryUtil.memAddress(src), BYTES, RING, Math.max(1, DynLightConfig.VOLUMES), Occupancy.BYTES, IRR_X, IRR_Y, IRR_Z, err, 4096);
+				madeVolumes = DynLightConfig.VOLUMES;
+				state = DynLightNative.create(ctx, MemoryUtil.memAddress(src), BYTES, RING, Math.max(1, madeVolumes), Occupancy.BYTES, IRR_X, IRR_Y, IRR_Z, err, 4096);
 				mcopt.metal.shade.ShadeCompile.setup("dynamic lights", t0);
 				if (state == 0) throw new IllegalStateException(MemoryUtil.memUTF8(err));
 				flood = DynLightNative.hasFlood(state);
@@ -207,7 +231,7 @@ public final class DynLights {
 			for (int i = 0; i < ACTIVE.size(); i++) {
 				Src s = ACTIVE.get(i);
 				boolean want = false;
-				if (i < count && volumes < DynLightConfig.VOLUMES && s.reach <= 16f && (playerShadows || !s.omni)) {
+				if (i < count && volumes < madeVolumes && s.reach <= 16f && (playerShadows || !s.omni)) {
 					double dx = s.x - camX, dy = s.y - camY, dz = s.z - camZ;
 					want = Math.abs(dx) <= DynLightConfig.VOLUME_RANGE && Math.abs(dy) <= DynLightConfig.VOLUME_RANGE && Math.abs(dz) <= DynLightConfig.VOLUME_RANGE;
 				}
@@ -258,7 +282,7 @@ public final class DynLights {
 		int gz0 = Math.floorDiv((int) Math.floor(camZ) + 4, CELL) * CELL - GRID_Z * CELL / 2;
 		b.putInt(0, count).putInt(4, volumes).putInt(8, frame).putInt(12, 0);
 		b.putFloat(16, (float) (gx0 - camX)).putFloat(20, (float) (gy0 - camY)).putFloat(24, (float) (gz0 - camZ)).putFloat(28, 1f / CELL);
-		b.putFloat(32, Math.max(1, DynLightConfig.VOLUMES)).putFloat(36, DynLightConfig.strength()).putFloat(40, DynLightConfig.spec()).putFloat(44, DynLightConfig.entity());
+		b.putFloat(32, Math.max(1, madeVolumes)).putFloat(36, DynLightConfig.strength()).putFloat(40, DynLightConfig.spec()).putFloat(44, DynLightConfig.entity());
 		int ix0 = (int) Math.floor(camX) - IRR_X / 2, iy0 = (int) Math.floor(camY) - IRR_Y / 2, iz0 = (int) Math.floor(camZ) - IRR_Z / 2;
 		b.putFloat(48, (float) (ix0 - camX)).putFloat(52, (float) (iy0 - camY)).putFloat(56, (float) (iz0 - camZ)).putFloat(60, count > 0 ? 1f : 0f);
 		java.util.Arrays.fill(cells, 0L);
@@ -332,10 +356,10 @@ public final class DynLights {
 		}
 	}
 
-	private static final boolean[] SLAB_USED = new boolean[Math.max(1, DynLightConfig.VOLUMES)];
+	private static final boolean[] SLAB_USED = new boolean[64];
 
 	private static int allocSlab() {
-		for (int i = 0; i < DynLightConfig.VOLUMES; i++) {
+		for (int i = 0; i < madeVolumes; i++) {
 			if (!SLAB_USED[i]) {
 				SLAB_USED[i] = true;
 				return i;
@@ -581,6 +605,6 @@ public final class DynLights {
 	}
 
 	static boolean shadeOn() {
-		return Shade.ENABLED;
+		return Shade.on();
 	}
 }

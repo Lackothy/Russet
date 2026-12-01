@@ -1,4 +1,5 @@
-// Modified for Russet: ScreenTimes' record of when each present reached the screen (mc_shown_*, shownWatch).
+// Modified for Russet: ScreenTimes' record of when each present reached the screen (mc_shown_*, shownWatch); mc_profile_note names
+// the shaders' passes in the per-encoder GPU profile.
 // Thin C surface over Metal for the Java backend (called through java.lang.foreign).
 // Objects cross the boundary as retained pointers; Java owns them and hands them back to mc_release.
 // Built without ARC so ownership is explicit. Hot encoder calls allocate nothing, so they need no autorelease pool.
@@ -819,6 +820,31 @@ id<MTLComputeCommandEncoder> mc_profiled_compute(Enc *enc, id<MTLCommandBuffer> 
 		}
 		return [[c computeCommandEncoderWithDispatchType:type] retain];
 	}
+}
+
+// Russet: while a submit is profiled, render pass rp samples into the profile's next group of 4 (as the game's passes); 1 if so.
+// Name it with mc_profile_note once its encoder is open.
+int mc_profile_rp(Enc *enc, MTLRenderPassDescriptor *rp) {
+	if (!enc || !enc->samples || enc->sampleCount + 4 > (int) enc->samples.sampleCount) return 0;
+	MTLRenderPassSampleBufferAttachmentDescriptor *s = rp.sampleBufferAttachments[0];
+	s.sampleBuffer = enc->samples;
+	s.startOfVertexSampleIndex = enc->sampleCount;
+	s.endOfVertexSampleIndex = enc->sampleCount + 1;
+	s.startOfFragmentSampleIndex = enc->sampleCount + 2;
+	s.endOfFragmentSampleIndex = enc->sampleCount + 3;
+	enc->sampleCount += 4;
+	return 1;
+}
+
+// Russet: the profile group just opened (the last one) named after encoder e, its kind and info, for the per-encoder GPU profile
+// (mc_profile_labels); for encoders opened outside this file (the shaders' passes, the shadow cascades).
+void mc_profile_note(Enc *enc, id e, char kind, const char *info) {
+	int g = enc->sampleCount / 4 - 1;
+	if (!enc->samples || g < 0 || g >= 512) return;
+	if (enc->sampleEnc[g]) [enc->sampleEnc[g] release];
+	enc->sampleEnc[g] = [e retain];
+	enc->sampleKind[g] = kind;
+	snprintf(enc->sampleInfo[g], 48, "%s", info ? info : "");
 }
 
 id<MTLBlitCommandEncoder> mc_profiled_blit(Enc *enc, id<MTLCommandBuffer> c) {

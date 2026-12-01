@@ -1,3 +1,5 @@
+// Modified for Russet: reload() (applies as the shaders reload: ShadeLive.reconfigure), and what Russet's video settings show (name,
+// tip, min, max, needs).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -36,6 +38,8 @@ public final class ShadeOption {
 	private final ToIntFunction<String> fromProp;
 	final String[] namesEs, namesEn;
 	boolean restart;
+	/** Russet: read only as the shaders are built, so it applies as they reload (ShadeLive.reconfigure). */
+	boolean reload;
 
 	private ShadeOption(String key, Kind kind, String es, String en, String tipEs, String tipEn, int min, int max, IntSupplier def,
 		IntFunction<String> toProp, ToIntFunction<String> fromProp, IntFunction<String> display, String[] namesEs, String[] namesEn) {
@@ -105,6 +109,35 @@ public final class ShadeOption {
 	ShadeOption restart() {
 		this.restart = true;
 		return this;
+	}
+
+	/** Russet: applies as the shaders reload (ShadeLive.reconfigure), not at once. */
+	ShadeOption reload() {
+		this.reload = true;
+		return this;
+	}
+
+	/** Russet: what it takes to apply: 0 at once, 1 a reload of the shaders (ShadeLive.reconfigure), 2 the next start. */
+	public int needs() {
+		return this.restart ? 2 : this.reload ? 1 : 0;
+	}
+
+	/** Russet: its name, without caption()'s mark. */
+	public String name() {
+		return ShadeLang.t(this.es, this.en);
+	}
+
+	/** Russet: what it does, or null, without tooltip()'s line about restarting. */
+	public String tip() {
+		return this.tipEs == null ? null : ShadeLang.t(this.tipEs, this.tipEn);
+	}
+
+	public int min() {
+		return this.min;
+	}
+
+	public int max() {
+		return this.max;
 	}
 
 	static IntSupplier tier(int p, int b, int q, int u) {

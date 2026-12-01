@@ -1,3 +1,7 @@
+// Modified for Russet: floating ground (LmIn.floating): columns end at their solid run's bottom, and empty cells; a wet cell's
+// skirt is the water's body (LM_K_WATER).
+// Far terrain as meshes: see lodmesh.h. Plain C (no Objective-C), compiled into the game's native library and into the
+// offline harness.
 #include "lodmesh.h"
 
 #include <stdlib.h>
@@ -18,6 +22,8 @@ typedef struct {
 	unsigned char kind[MAX_IV];
 	unsigned char clear;
 	int bot;
+	// Russet: open water (its top is the water's surface)
+	unsigned char wet;
 } Col;
 
 static void addIv(Col *c, int lo, int hi, int kind) {
@@ -48,11 +54,19 @@ static void column0(const LmIn *in, int ax, int az, Col *c) {
 	uint32_t g = in->geom[idx];
 	c->n = 0;
 	c->clear = (g & GEOM_CLEAR) != 0;
+	c->wet = (g & (GEOM_VALID | GEOM_WET | GEOM_CROWN)) == (GEOM_VALID | GEOM_WET);
 	if (!(g & GEOM_VALID)) {
 		c->n = -1;
 		return;
 	}
 	int top = (int) (g & 0xFFFu) - 512;
+	if (in->floating) {
+		// Russet: the void (nothing at all), or the ground as deep as its solid run reaches
+		if (top <= LM_DEEP) return;
+		int depth = GEOM_DEPTH(g);
+		addIv(c, depth > 0 ? top - depth : NEG_INF, top, LM_K_GROUND);
+		return;
+	}
 	if ((g & GEOM_CROWN) && in->crown) {
 		uint32_t cr = in->crown[idx];
 		int ground = (int) (cr & 0xFFFu) - 512;
@@ -120,6 +134,7 @@ typedef struct {
 	int count, cap;
 	int overflow;
 	int minY, maxY;
+	int floating;   // Russet: LmIn.floating
 } Out;
 
 static void emitf(Out *o, int x, int z, int e1, int e2, int face, int kind, int y0, int y1, int extra, int flags);
@@ -211,6 +226,7 @@ typedef struct {
 	int lo[MAX_IV * 2], hi[MAX_IV * 2];
 	unsigned char kind[MAX_IV * 2];
 	unsigned char used[MAX_IV * 2];
+	unsigned char wet;
 } Pieces;
 
 static int skirtFloor(const Col *cols, int cx, int cz, int dx, int dz) {
@@ -235,6 +251,7 @@ static int skirtFloor(const Col *cols, int cx, int cz, int dx, int dz) {
 static void walls(Out *o, const Col *cols, int b, int x0, int z0, int face, int first, int last, int skirt) {
 	int dx = face == LM_F_XP ? 1 : face == LM_F_XN ? -1 : 0, dz = face == LM_F_ZP ? 1 : face == LM_F_ZN ? -1 : 0;
 	int alongX = dx == 0;
+	int in_floating = o->floating;
 	for (int i = first; i <= last; i++) {
 		Pieces p[16];
 		for (int r = 0; r < b; r++) {
@@ -244,6 +261,7 @@ static void walls(Out *o, const Col *cols, int b, int x0, int z0, int face, int 
 			if (skirt) floorCol.hi[0] = skirtFloor(cols, x0 + x, z0 + z, dx, dz);
 			const Col *nb = skirt ? &floorCol : &cols[(z0 + z + dz + 1) * REGION + (x0 + x + dx + 1)];
 			p[r].n = a->n > 0 ? faceDiff(a, nb, p[r].lo, p[r].hi, p[r].kind) : 0;
+			p[r].wet = a->wet;
 			memset(p[r].used, 0, sizeof p[r].used);
 		}
 		int plane = (alongX ? z0 : x0) + i + ((dx > 0 || dz > 0) ? 1 : 0);
@@ -251,7 +269,12 @@ static void walls(Out *o, const Col *cols, int b, int x0, int z0, int face, int 
 			for (int k = 0; k < p[r].n; k++) {
 				if (p[r].used[k]) continue;
 				int lo = p[r].lo[k], hi = p[r].hi[k], kind = p[r].kind[k];
-				int dynamic = skirt && k == 0 && kind != LM_K_CROWN;
+				int dynamic = skirt && k == 0 && kind != LM_K_CROWN && !(in_floating && lo > LM_DEEP);
+				// Russet: a wet cell's skirt hung from the water's surface, and the real water's last chunks (drawn without their
+				// floor at the edge of the render distance) showed it through clear water as a wall a few blocks down, a dark band
+				// along the seam. It is the water's body instead (LM_K_WATER: drawn behind everything, as the fill under the real
+				// water, which takes it for what lies under its surface), and still covers the seam's cracks
+				if (dynamic && p[r].wet) kind = LM_K_WATER;
 				if (dynamic) {
 					if (alongX) emitf(o, x0 + r, plane, 1, 1, face, kind, lo, hi, 0, 1);
 					else emitf(o, plane, z0 + r, 1, 1, face, kind, lo, hi, 0, 1);
@@ -319,7 +342,7 @@ int lm_mesh(const LmIn *in, uint32_t *header, uint32_t *quads, int cap) {
 			column(in, ax0 + x, az0 + z, c);
 		}
 	}
-	Out o = {quads, 0, cap, 0, 0, 0};
+	Out o = {quads, 0, cap, 0, 0, 0, in->floating};
 	for (int bz = 0; bz < nb; bz++) {
 		for (int bx = 0; bx < nb; bx++) {
 			uint32_t *h = header + (size_t) (bz * nb + bx) * LM_HDR;
@@ -369,7 +392,7 @@ int lm_mesh(const LmIn *in, uint32_t *header, uint32_t *quads, int cap) {
 				for (int x = 0; x < b; x++) {
 					const Col *c = &cols[(z0 + z + 1) * REGION + (x0 + x + 1)];
 					int k = (z * 4 / b) * 4 + x * 4 / b;
-					int top = c->n > 0 && !c->clear ? c->hi[0] : LM_DEEP;
+					int top = c->n > 0 && !c->clear && !in->floating ? c->hi[0] : LM_DEEP;
 					if (top < qm[k]) qm[k] = top;
 					if (c->n > 0 && !c->clear && c->bot > qb[k]) qb[k] = c->bot;
 				}

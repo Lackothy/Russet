@@ -1,3 +1,5 @@
+// Modified for Russet: the shaders' compile pool starts when they're switched on (ShadeCompile.device); the shader math is read again
+// with the shaders' other settings (rereadMathMode).
 package mcopt.metal;
 
 import com.mojang.renderpearl.api.GpuFormat;
@@ -60,8 +62,19 @@ final class MetalDevice implements GpuDeviceBackend {
 			Native.mathMode(math.equals("safe") ? 0 : 1);
 			System.out.println("[mcopt] metal: shaders compile with " + (math.equals("safe") ? "safe" : "relaxed") + " math");
 		}
+		mathMode = math == null ? "fast" : math;
 		if (mcopt.metal.cpu.Cpu.PASS || mcopt.metal.cpu.Cpu.CMD_AHEAD) Native.cpuFlags(mcopt.metal.cpu.Cpu.nativeFlags(mcopt.metal.cpu.Cpu.PASS));
-		if (mcopt.metal.shade.Shade.ENABLED) mcopt.metal.shade.ShadeCompile.start(this.ctx);
+		if (mcopt.metal.shade.Shade.INSTALLED) mcopt.metal.shade.ShadeCompile.device(this.ctx);
+	}
+
+	private static String mathMode = "fast";
+
+	static void rereadMathMode() {
+		String math = System.getProperty("mcopt.shade.mathMode", "fast");
+		if (math.equals(mathMode)) return;
+		mathMode = math;
+		Native.mathMode(math.equals("safe") ? 0 : math.equals("relaxed") ? 1 : 2);
+		System.out.println("[mcopt] metal: shaders compile with " + math + " math from now on");
 	}
 
 	private boolean reserveArena(int delayMs) {

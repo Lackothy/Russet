@@ -1,3 +1,5 @@
+// Modified for Russet: below the horizon the sky is the horizon's (scatter), and the clear sky's haze is Russet's look's and live
+// (mie: RussetLook.SKY_HAZE, user.skyHaze).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -74,6 +76,14 @@ public final class ShadeSky {
 	}
 
 	static void scatter(float dx, float dy, float dz, float lx, float ly, float lz, float intensity, float mie, float[] tint, float[] out) {
+		// Russet: below the horizon, the horizon's sky (shadeScatter does the same): the ground through the haze was a grey band
+		// under every far view, where the land fades into it
+		if (dy < 0f) {
+			float h = (float) Math.sqrt(dx * dx + dz * dz);
+			dx = h > 1e-4f ? dx / h : 1f;
+			dz = h > 1e-4f ? dz / h : 0f;
+			dy = 0f;
+		}
 		float r0 = R_GROUND + ALTITUDE;
 		float b = r0 * dy;
 		float tEnd = -b + (float) Math.sqrt(Math.max(b * b - r0 * r0 + R_TOP * R_TOP, 0f));
@@ -118,7 +128,8 @@ public final class ShadeSky {
 		}
 
 		float mie() {
-			return 0.75f + 3.25f * this.rain;
+			// Russet: the clear sky's share is Russet's look's, and live (user.skyHaze, 1 = Russet's)
+			return 0.75f * RussetLook.SKY_HAZE * Live.f(ShadeLook.U + "skyHaze", 1f, 0f, 3f) + 3.25f * this.rain;
 		}
 
 		float exposureBias() {

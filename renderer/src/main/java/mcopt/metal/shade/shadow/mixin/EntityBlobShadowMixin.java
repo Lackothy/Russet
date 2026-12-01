@@ -1,3 +1,4 @@
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -30,6 +31,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class EntityBlobShadowMixin {
 	@Inject(method = "extractShadowPiece", at = @At("HEAD"), cancellable = true)
 	private void mcopt$realShadowHere(EntityRenderState state, Level level, float pow, BlockPos.MutableBlockPos pos, ChunkAccess chunk, CallbackInfo ci) {
-		if (EntityCasters.ON && EntityCasters.dropBlob(level, pos)) ci.cancel();
+		if (EntityCasters.ON && mcopt.metal.shade.Shade.on() && EntityCasters.dropBlob(level, pos)) ci.cancel();
 	}
 }

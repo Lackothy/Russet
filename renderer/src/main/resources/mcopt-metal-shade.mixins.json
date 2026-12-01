@@ -4,6 +4,7 @@
 	"plugin": "mcopt.metal.mixin.shade.ShadeMixinPlugin",
 	"compatibilityLevel": "JAVA_25",
 	"client": [
+		"ShadeBossSkyMixin",
 		"ShadeFaceShadeMixin",
 		"ShadeFogMixin",
 		"ShadeGameRendererMixin",
@@ -16,7 +17,8 @@
 		"ShadeDebugMixin",
 		"ShadeWindowMixin",
 		"ShadeWindowAccessor",
-		"ShadePbrSpritesMixin"
+		"ShadePbrSpritesMixin",
+		"ShadeLiveMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

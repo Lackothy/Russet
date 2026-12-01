@@ -4,7 +4,7 @@ import com.lackothy.russet.mixin.fabulous.LevelExtractorAccess;
 import com.lackothy.russet.video.VideoOptions;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongSet;
-import mcopt.metal.Switch;
+import mcopt.metal.shade.Shade;
 import mcopt.metal.shade.light.DynLightConfig;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -107,7 +107,7 @@ public final class DynamicLights {
     }
 
     public static boolean on() {
-        return !STOOD_DOWN && VideoOptions.DYNAMIC_LIGHTS.on() && !(Switch.ON && DynLightConfig.ENABLED);
+        return !STOOD_DOWN && VideoOptions.DYNAMIC_LIGHTS.on() && !(DynLightConfig.ENABLED && Shade.on());
     }
 
     public static void tick(Minecraft mc) {

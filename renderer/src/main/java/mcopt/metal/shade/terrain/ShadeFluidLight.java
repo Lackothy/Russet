@@ -1,3 +1,4 @@
+// Modified for Russet: follows Shade.INSTALLED (the shaders loaded, as they can be switched while the game runs) where it read Shade.ENABLED.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -22,7 +23,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.LightCoordsUtil;
 
 public final class ShadeFluidLight implements VertexConsumer {
-	public static final boolean ON = mcopt.metal.shade.Shade.ENABLED && !"false".equals(System.getProperty("mcopt.shade.fluidLight"));
+	public static final boolean ON = mcopt.metal.shade.Shade.INSTALLED && !"false".equals(System.getProperty("mcopt.shade.fluidLight"));
 
 	private final BlockAndTintGetter level;
 	private final int ox, oy, oz;

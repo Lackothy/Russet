@@ -5,6 +5,7 @@ import com.lackothy.russet.video.Control;
 import com.lackothy.russet.video.GraphicsMods;
 import com.lackothy.russet.video.Pages;
 import com.lackothy.russet.video.Row;
+import com.lackothy.russet.video.ShaderRows;
 import com.lackothy.russet.video.Values;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
@@ -82,6 +83,7 @@ public final class MenuChanges implements Values {
             own |= ownSettings.contains(setting);
         }
         GraphicsMods.saveChanged();
+        ShaderRows.applied();
         resetAllOptionsFromBindings();
         Minecraft.getInstance().options.save();
         if (own) {

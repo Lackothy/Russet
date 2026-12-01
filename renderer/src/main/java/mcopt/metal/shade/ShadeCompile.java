@@ -1,3 +1,4 @@
+// Modified for Russet: the pool starts with the shaders on at start or once they're switched on (device, startLater).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -35,7 +36,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 public final class ShadeCompile {
-	public static final boolean PARALLEL = Shade.ENABLED && Boolean.parseBoolean(System.getProperty("mcopt.shade.compile.parallel", "true"));
+	public static final boolean PARALLEL = Shade.INSTALLED && Boolean.parseBoolean(System.getProperty("mcopt.shade.compile.parallel", "true"));
 	static final boolean WARM = PARALLEL && Boolean.parseBoolean(System.getProperty("mcopt.shade.compile.warm", "true"));
 	private static final int THREADS = Integer.getInteger("mcopt.shade.compile.threads", 0);
 	private static final String QOS = System.getProperty("mcopt.shade.compile.qos", "initiated").trim().toLowerCase(Locale.ROOT);
@@ -72,8 +73,21 @@ public final class ShadeCompile {
 		}
 	}
 
+	/** Russet: the Metal device's context, for a start once the shaders are switched on (startLater). */
+	private static long deviceCtx;
+
+	/** Russet: MetalDevice, once the Metal device exists: the pool starts now with the shaders on, else once they're switched on. */
+	public static void device(long ctx) {
+		deviceCtx = ctx;
+		start(ctx);
+	}
+
+	static void startLater() {
+		if (deviceCtx != 0) start(deviceCtx);
+	}
+
 	public static synchronized void start(long ctx) {
-		if (startNs != 0 || !Shade.ENABLED) return;
+		if (startNs != 0 || !Shade.wanted()) return;
 		startNs = System.nanoTime();
 		if (!PARALLEL) {
 			System.out.println("[mcopt] shade shaders: parallel compile off (mcopt.shade.compile.parallel=false): one after another, as before");

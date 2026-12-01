@@ -1,3 +1,5 @@
+// Modified for Russet: below the horizon the sky is the horizon's (shadeScatter); the Soft look's output and sky lookup
+// (SHADE_SOFT_F: flags2.z bit 16).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -162,7 +164,11 @@ static inline float3 shadeCurve3(float3 x) {
 	return y * y * 1.006 / (y + 0.006);
 }
 
+// Russet: the Soft look (ShadeLook.tier.z 3) in shaders that only get the ShadeFrame (ShadeFrame.soft).
+#define SHADE_SOFT_F(f) (((f).flags2.z & 0x10000) != 0)
+
 static inline float3 shadeOutput(float3 radiance, constant ShadeFrame &f) {
+	if (SHADE_SOFT_F(f)) return shadeSoftEncode(max(radiance, 0.0) * f.time.z); // Russet: Mellow's curve, gamma and vibrance
 	float3 c = max(radiance, 0.0);
 	float lin = shadeLuma(c);
 	float rods = (1.0 - smoothstep(0.004, 0.04, lin)) * 0.55;
@@ -204,6 +210,11 @@ static inline float shadePhaseM(float mu, float g) {
 }
 
 static float3 shadeScatter(float3 dir, float3 lightDir, float intensity, float mie, thread float3 &transmittance) {
+	// Russet: below the horizon, the horizon's sky (ShadeSky.scatter does the same): the ground through the haze was a grey band
+	if (dir.y < 0.0) {
+		float h = length(dir.xz);
+		dir = h > 1e-4 ? float3(dir.x / h, 0.0, dir.z / h) : float3(1.0, 0.0, 0.0);
+	}
 	float r0 = SHADE_R_GROUND + SHADE_ALTITUDE;
 	float b = r0 * dir.y;
 	float tEnd = -b + sqrt(max(b * b - r0 * r0 + SHADE_R_TOP * SHADE_R_TOP, 0.0));
@@ -365,7 +376,7 @@ static inline float3 shadeSkyLookup(float3 dir, texture2d<half> lut, sampler s, 
 	float v = sqrt(saturate(dir.y));
 	float2 uv = (float2(u, v) * float2(SHADE_LUT_W - 1, SHADE_LUT_H - 1) + 0.5) / float2(SHADE_LUT_W, SHADE_LUT_H);
 	float3 sky = float3(lut.sample(s, uv, level(0.0)).rgb);
-	return dir.y < 0.0 ? sky * mix(1.0, 0.55, saturate(-dir.y * 3.0)) : sky;
+	return dir.y < 0.0 && !SHADE_SOFT_F(f) ? sky * mix(1.0, 0.55, saturate(-dir.y * 3.0)) : sky;
 }
 
 static inline float3 shadeFogAir(float3 radiance, float3 p, float vanillaFog, texture2d<half> lut, sampler s, constant ShadeFrame &f) {

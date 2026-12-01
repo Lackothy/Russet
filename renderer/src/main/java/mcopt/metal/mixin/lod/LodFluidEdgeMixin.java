@@ -3,7 +3,7 @@ package mcopt.metal.mixin.lod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
-import mcopt.metal.lod.LodConfig;
+import mcopt.metal.lod.Lod;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.block.FluidRenderer;
@@ -23,7 +23,7 @@ abstract class LodFluidEdgeMixin {
 	private boolean mcopt$lodFluidEdge(FluidState fluid, BlockState state, Direction direction, FluidState neighbor, Operation<Boolean> original,
 		@Local(argsOnly = true) BlockPos pos) {
 		return original.call(fluid, state, direction, neighbor)
-			&& !(direction.getAxis().isHorizontal() && LodConfig.ENABLED && mcopt$unloaded(pos, direction));
+			&& !(direction.getAxis().isHorizontal() && Lod.activeReach() > 0 && mcopt$unloaded(pos, direction));
 	}
 
 	@Unique

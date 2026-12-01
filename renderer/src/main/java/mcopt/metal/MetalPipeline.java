@@ -1,3 +1,4 @@
+// Modified for Russet: pipelines keep their source wherever the shaders are loaded (RETAIN), not only with them on at start.
 package mcopt.metal;
 
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
@@ -215,7 +216,7 @@ final class MetalPipeline implements BackendRenderPipeline {
 	private static final @Nullable String DUMP_DIR = System.getProperty("mcopt.metal.dumpMsl");
 	private static final @Nullable String OVERRIDE_DIR = System.getProperty("mcopt.metal.overrideMsl");
 
-	static final boolean RETAIN = Boolean.getBoolean("mcopt.shade") || Boolean.getBoolean("mcopt.metal.retainMsl");
+	static final boolean RETAIN = mcopt.metal.shade.Shade.INSTALLED || Boolean.getBoolean("mcopt.metal.retainMsl");
 
 	private static long libraryNew(long ctx, MemoryStack stack, String msl, long err) {
 		if (msl.length() < 16384) return Native.libraryNew(ctx, MemoryUtil.memAddress(stack.UTF8(msl)), err, 4096);

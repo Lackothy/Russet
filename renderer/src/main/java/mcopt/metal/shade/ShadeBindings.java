@@ -1,3 +1,4 @@
+// Modified for Russet: the bind hooks bind only while the shaders draw (on).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -22,7 +23,12 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 public final class ShadeBindings {
-	public static final boolean ON = Shade.ENABLED;
+	public static final boolean ON = Shade.INSTALLED;
+
+	/** Russet: ON while the shaders draw (Shade.on): the backend's bind hooks test this. */
+	public static boolean on() {
+		return ON && Shade.on();
+	}
 	private static final int RING = Math.max(3, Integer.getInteger("mcopt.metal.inFlight", 2) + 1);
 	private static final int SLOT_SIZE = 2304, LOOK_OFFSET = 1024;
 

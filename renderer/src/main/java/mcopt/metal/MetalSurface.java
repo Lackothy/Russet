@@ -1,5 +1,6 @@
-// Modified for Russet: vsync is always on (FIFO is the only present mode offered), the pacer is off unless asked for, and
-// FrameWait is told when the display holds frames to its refreshes.
+// Modified for Russet: vsync is always on (FIFO is the only present mode offered), the pacer is off unless asked for,
+// FrameWait is told when the display holds frames to its refreshes, and XDR output is only with the shaders on at start (the
+// layer is made once).
 package mcopt.metal;
 
 import com.mojang.renderpearl.api.device.GpuSurface;
@@ -39,7 +40,7 @@ final class MetalSurface implements GpuSurfaceBackend {
 		FrameWait.displayHolds(!this.paced);
 		if (PACE_ADAPT) Native.paceAdapt(this.paced ? 1 : 0);
 		if (PACE_FOLLOW) Native.paceFollow(1);
-		if (mcopt.metal.shade.Shade.ENABLED) mcopt.metal.shade.dims.ShadeXdr.configure(this.layer);
+		if (mcopt.metal.shade.Shade.AT_START) mcopt.metal.shade.dims.ShadeXdr.configure(this.layer);
 		Native.layerConfigure(this.ctx, this.layer, config.width(), config.height(), (sync ? 1 : 0) | DRAWABLES << 8);
 	}
 

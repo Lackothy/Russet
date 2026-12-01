@@ -1,3 +1,5 @@
+// Modified for Russet: with the shaders off, no buttons (they are switched on Russet's Shaders page); the button says Russet Shaders and
+// opens Russet's video settings on the Shaders page, where their settings are.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -31,12 +33,7 @@ abstract class ShadePauseScreenMixin extends Screen {
 	private void mcopt$resolutionButton(CallbackInfo ci) {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc.level == null) return;
-		if (!mcopt.metal.shade.Shade.ENABLED) {
-			Screen self = this;
-			this.addRenderableWidget(Button.builder(Component.literal("Shaders..."), button -> mc.gui.setScreen(new mcopt.metal.shade.ShadeOffScreen(self)))
-				.bounds(this.width / 2 - 102, this.height - 28, 204, 20).build());
-			return;
-		}
+		if (!mcopt.metal.shade.Shade.on()) return;
 		boolean resolution = mcopt.metal.shade.taa.ShadeTaa.ON
 			&& !(mcopt.metal.shade.taa.ShadeTaa.failed() && !"false".equals(System.getProperty("mcopt.shade.robustFallback")));
 		boolean output = resolution;
@@ -55,13 +52,16 @@ abstract class ShadePauseScreenMixin extends Screen {
 				.bounds(this.width / 2 + 2, this.height - 28, 204, 20).build());
 		}
 		int row = resolution ? this.height - 52 : this.height - 28;
-		if (mcopt.metal.shade.Shade.ENABLED && !"false".equals(System.getProperty("mcopt.shade.settingsButton"))) {
+		if (mcopt.metal.shade.Shade.INSTALLED && !"false".equals(System.getProperty("mcopt.shade.settingsButton"))) {
 			Screen self = this;
-			this.addRenderableWidget(Button.builder(Component.literal(mcopt.metal.shade.ShadeLang.t("Shaders...", "Shaders...")),
-					button -> mc.gui.setScreen(new mcopt.metal.shade.ShadeSettingsScreen(self)))
+			this.addRenderableWidget(Button.builder(Component.literal(mcopt.metal.shade.ShadeLang.t("Russet Shaders...", "Russet Shaders...")),
+					button -> {
+						com.lackothy.russet.menu.VideoOptionsScreen.startOn("Shaders");
+						mc.gui.setScreen(new com.lackothy.russet.menu.VideoOptionsScreen(self));
+					})
 				.tooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(mcopt.metal.shade.ShadeLang.t(
-					"Ajustes de los shaders: estilo, brillo, rayos de sol, neblina, nubes y agua.",
-					"Shader settings: style, brightness, god rays, haze, clouds and water."))))
+					"Ajustes de Russet Shaders: brillo, neblina, nubes y agua.",
+					"Russet Shaders' settings: brightness, haze, clouds and water."))))
 				.bounds(this.width / 2 - 102, row, 204, 20).build());
 		}
 	}

@@ -1,3 +1,4 @@
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -23,6 +24,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class ShadeDebugMixin {
 	@Inject(method = "display", at = @At("TAIL"))
 	private void mcopt$worldResolution(DebugScreenDisplayer displayer, Level level, LevelChunk clientChunk, LevelChunk serverChunk, CallbackInfo ci) {
-		if (!"false".equals(System.getProperty("mcopt.shade.f3"))) displayer.addPriorityLine(ShadeResolution.debugLine());
+		if (mcopt.metal.shade.Shade.on() && !"false".equals(System.getProperty("mcopt.shade.f3"))) displayer.addPriorityLine(ShadeResolution.debugLine());
 	}
 }

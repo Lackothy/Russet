@@ -1,3 +1,4 @@
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs; not in the Soft style.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -69,7 +70,7 @@ public final class ShadeVl {
 	}
 
 	public static void beforeHand() {
-		if (!VlConfig.ENABLED || failed) return;
+		if (!VlConfig.ENABLED || failed || !mcopt.metal.shade.Shade.on() || mcopt.metal.shade.ShadeSoft.on()) return;
 		if (ShadePost.active()) {
 			if (!hooked) {
 				hooked = true;

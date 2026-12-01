@@ -1,3 +1,4 @@
+// Modified for Russet: in open air, the Soft style's Nether sky as the fog and clear colour (ShadeSoft.netherSky).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -16,6 +17,7 @@
 package mcopt.metal.mixin.shade;
 
 import mcopt.metal.shade.ShadeFrameUpdater;
+import mcopt.metal.shade.ShadeSoft;
 import net.minecraft.client.Camera;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.fog.FogRenderer;
@@ -36,6 +38,8 @@ abstract class ShadeFogMixin {
 
 	@Inject(method = "computeFogColor", at = @At("TAIL"))
 	private void mcopt$waterFog(Camera camera, float partialTicks, ClientLevel level, int renderDistance, float darkenWorldAmount, Vector4f dest, CallbackInfo ci) {
-		if (this.getFogType(camera) == FogType.WATER) ShadeFrameUpdater.waterFog(level, dest);
+		FogType type = this.getFogType(camera);
+		if (type == FogType.WATER) ShadeFrameUpdater.waterFog(level, dest);
+		else if (type != FogType.LAVA && type != FogType.POWDER_SNOW) ShadeSoft.netherSky(level, dest);
 	}
 }

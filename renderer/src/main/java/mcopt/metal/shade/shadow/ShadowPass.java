@@ -1,3 +1,5 @@
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs; in the End under the
+// Soft style, from its light (ShadeSoft.endShadows); made again when the map's or the coloured shadows' size changes (reread).
 // Copyright 2026 mcopt-shade contributors. Licensed under the Apache License, Version 2.0 (LICENSE).
 package mcopt.metal.shade.shadow;
 
@@ -153,7 +155,7 @@ public final class ShadowPass {
 	}
 
 	public static void beginFrame(CameraRenderState cam) {
-		if (!ShadowConfig.SHADOWS || failed || mcopt.metal.shade.ShadeBindings.fallback()) return;
+		if (!ShadowConfig.SHADOWS || failed || !mcopt.metal.shade.Shade.on() || mcopt.metal.shade.ShadeBindings.fallback()) return;
 		ShadowPass p = instance;
 		if (p == null) p = instance = new ShadowPass();
 		if (p.preparedToken == p.frameToken) return;
@@ -166,6 +168,7 @@ public final class ShadowPass {
 	}
 
 	public static void renderFrame() {
+		if (!mcopt.metal.shade.Shade.on()) return;
 		ShadowPass p = instance;
 		if (p != null && EntityCasters.ON) EntityCasters.beginFrame(p);
 		if (p == null || !p.prepared || failed) return;
@@ -177,6 +180,7 @@ public final class ShadowPass {
 	}
 
 	public static void endFrame() {
+		if (!mcopt.metal.shade.Shade.on()) return;
 		ShadowPass p = instance;
 		if (p == null) return;
 		try {
@@ -187,6 +191,17 @@ public final class ShadowPass {
 		p.frameToken++;
 		p.frames++;
 	}
+
+	static void reread() {
+		ShadowPass p = instance;
+		if (p == null || p.madeRes == ShadowConfig.RES && p.madeTintRes == mcopt.metal.shade.weather.ShadeWeather.COLOR_SHADOW_RES) return;
+		instance = null;
+		long shadow = p.shadow;
+		if (shadow != 0) mcopt.metal.shade.ShadeLive.later(() -> ShadowNative.free(shadow));
+	}
+
+	/** Russet: the sizes this pass's maps were made at. */
+	private int madeRes, madeTintRes;
 
 	private static void fail(Throwable e) {
 		failed = true;
@@ -204,7 +219,8 @@ public final class ShadowPass {
 		SkyRenderState sky = mc.gameRenderer.gameRenderState().levelRenderState.skyRenderState;
 		if (sky.skybox == DimensionType.Skybox.NONE) return;
 		if (sky.skybox == DimensionType.Skybox.END) {
-			if (!mcopt.metal.shade.dims.DimsConfig.endShadows() || mcopt.metal.shade.dims.ShadeDims.paused()) return;
+			if (mcopt.metal.shade.ShadeSoft.DIMS ? !mcopt.metal.shade.ShadeSoft.endShadows()
+				: !mcopt.metal.shade.dims.DimsConfig.endShadows() || mcopt.metal.shade.dims.ShadeDims.paused()) return;
 			float[] e = mcopt.metal.shade.dims.ShadeDims.endLight();
 			this.light[0] = e[0];
 			this.light[1] = e[1];
@@ -781,7 +797,9 @@ public final class ShadowPass {
 			long err = stack.ncalloc(1, 2048, 1);
 			mcopt.metal.shade.ShadeRobust.maybeFail("shadow");
 			long t0 = mcopt.metal.shade.ShadeCompile.now();
-			long s = ShadowNative.create(ctx, MemoryUtil.memAddress(stack.UTF8(source)), ShadowConfig.RES, CASCADES, ShadowConfig.DEPTH_BITS, err, 2048);
+			this.madeRes = ShadowConfig.RES;
+			this.madeTintRes = mcopt.metal.shade.weather.ShadeWeather.COLOR_SHADOW_RES;
+			long s = ShadowNative.create(ctx, MemoryUtil.memAddress(stack.UTF8(source)), this.madeRes, CASCADES, ShadowConfig.DEPTH_BITS, err, 2048);
 			mcopt.metal.shade.ShadeCompile.setup("shadows", t0);
 			if (s == 0) throw new IllegalStateException("shadow pass setup: " + MemoryUtil.memUTF8(err));
 			this.shadow = s;

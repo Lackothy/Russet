@@ -1,3 +1,4 @@
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -28,6 +29,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class ShadeGameRendererMixin {
 	@Inject(method = "renderLevel", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;setProjectionMatrix(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lcom/mojang/blaze3d/ProjectionType;)V"))
 	private void mcopt$shadeProjection(CallbackInfo ci, @Local Matrix4f projectionMatrix) {
-		ShadeFrameUpdater.projection(projectionMatrix);
+		if (mcopt.metal.shade.Shade.on()) ShadeFrameUpdater.projection(projectionMatrix);
 	}
 }

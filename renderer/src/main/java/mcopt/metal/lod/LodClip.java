@@ -1,4 +1,5 @@
-// Modified for Russet: the block light over a cell's top in its crown word's free bits (glowBits).
+// Modified for Russet: the block light over a cell's top in its crown word's free bits (glowBits); open water's depth in a water cell's
+// geometry word (waterDepthBits), which levels without crowns keep (withoutCrown); the End's floating columns (floating, EMPTY_WORD).
 package mcopt.metal.lod;
 
 import org.lwjgl.system.MemoryUtil;
@@ -10,6 +11,7 @@ final class LodClip {
 	final long geomBuf, colorBuf, mipBuf, crownBuf, texBuf;
 	final long geom, color, mip, crown, tex;
 	final int crownLevels;
+	final boolean floating;
 	final boolean plants = LodConfig.PLANTS;
 	final long levelWords, levelMipWords;
 	final int[] winTx, winTz;
@@ -66,8 +68,9 @@ final class LodClip {
 
 	@org.jspecify.annotations.Nullable Listener listener;
 
-	LodClip(long ctx, int n, double reach) {
+	LodClip(long ctx, int n, double reach, boolean floating) {
 		if (Integer.bitCount(n) != 1 || n < 256) throw new IllegalArgumentException("mcopt.lod.n must be a power of two >= 256: " + n);
+		this.floating = floating;
 		this.n = n;
 		this.logN = Integer.numberOfTrailingZeros(n);
 		this.tilesPerSide = n / TILE;
@@ -241,7 +244,7 @@ final class LodClip {
 		int[] gm = new int[TILE * TILE];
 		for (int i = 0; i < gm.length; i++) {
 			int gw = g[i];
-			if (!crowns || cr == null) gw &= ~GEOM_CROWN_BITS;
+			if (!crowns || cr == null) gw = withoutCrown(gw);
 			if (!plant) gw &= ~GEOM_PLANT_BITS;
 			gm[i] = gw;
 		}
@@ -275,7 +278,7 @@ final class LodClip {
 					MemoryUtil.memPutInt(this.tex + this.levelWords * 8 + at + x * 4L, pl[TILE * TILE + i]);
 				}
 				int gw = g[i];
-				if (!crowns || cr == null) gw &= ~GEOM_CROWN_BITS;
+				if (!crowns || cr == null) gw = withoutCrown(gw);
 				if (!plant) gw &= ~GEOM_PLANT_BITS;
 				MemoryUtil.memPutInt(this.geom + at + x * 4L, gw);
 				MemoryUtil.memPutInt(this.color + at + x * 4L, c[i]);
@@ -374,7 +377,7 @@ final class LodClip {
 			g &= ~GEOM_PLANT_BITS;
 		}
 		if (crowns) MemoryUtil.memPutInt(this.crown + at, cr);
-		else g &= ~GEOM_CROWN_BITS;
+		else g = withoutCrown(g);
 		MemoryUtil.memPutInt(this.geom + at, g);
 		MemoryUtil.memPutInt(this.color + at, c);
 		this.endWrite(level, ps);
@@ -401,7 +404,7 @@ final class LodClip {
 			g &= ~GEOM_PLANT_BITS;
 		}
 		if (crowns) s.cr[i] = cr;
-		else g &= ~GEOM_CROWN_BITS;
+		else g = withoutCrown(g);
 		s.g[i] = g;
 		s.c[i] = c;
 	}
@@ -433,6 +436,14 @@ final class LodClip {
 		return (depth & 127) << GEOM_DEPTH_SHIFT;
 	}
 	static final int GEOM_CROWN_BITS = GEOM_CROWN | 63 << 15;
+
+	static int withoutCrown(int g) {
+		return (g & GEOM_CROWN) != 0 ? g & ~GEOM_CROWN_BITS : g;
+	}
+
+	static int waterDepthBits(int depth) {
+		return Math.clamp(depth, 1, 63) << 15;
+	}
 	static final int GEOM_PLANT_SHIFT = 22, GEOM_PLANT_BITS = 3 << GEOM_PLANT_SHIFT;
 
 	static int plantBits(int blocks) {
@@ -448,6 +459,9 @@ final class LodClip {
 		int ny = (int) Math.clamp(Math.round(-oy * 60), 0, 15);
 		return rgb565(color) | nx << 16 | nz << 20 | ny << 24;
 	}
+
+	/** Russet: a floating world's cell with nothing in it (LodTile.EMPTY): valid, its top at -512. */
+	static final int EMPTY_WORD = GEOM_VALID;
 
 	static int geomWord(int topY, boolean wet) {
 		return ((topY + 512) & 0xFFF) | (wet ? GEOM_WET : 0) | GEOM_VALID;

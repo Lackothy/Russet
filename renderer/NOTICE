@@ -12,9 +12,21 @@ src/main/java/mcopt/metal/Switch.java, src/main/java/mcopt/metal/ScreenTimes.jav
 src/main/java/mcopt/metal/Upscaler.java, src/main/native/upscale.m and
 src/main/java/mcopt/metal/mixin/MetalMixinPlugin.java, src/main/java/mcopt/metal/mixin/lod/LodFluidEdgeMixin.java,
 src/main/java/mcopt/metal/lod/LodSaved.java, src/main/java/mcopt/metal/own/OwnLeaves.java,
-src/main/java/mcopt/metal/mixin/ownmesh/OwnMeshLeavesMixin.java,
-and mcopt-metal.mixins.json names that plugin, mcopt-metal-ownmesh.mixins.json that last mixin. Any other file changed for Russet says so at the top.
+src/main/java/mcopt/metal/mixin/ownmesh/OwnMeshLeavesMixin.java, src/main/java/mcopt/metal/shade/RussetLook.java,
+src/main/java/mcopt/metal/shade/ShadeLive.java, src/main/java/mcopt/metal/mixin/shade/ShadeLiveMixin.java,
+src/main/java/mcopt/metal/shade/ShadeSoft.java, src/main/resources/mcopt/shade/shade_soft.metal and
+src/main/java/mcopt/metal/mixin/shade/ShadeBossSkyMixin.java, and mcopt-metal.mixins.json names that plugin,
+mcopt-metal-ownmesh.mixins.json the leaves mixin and mcopt-metal-shade.mixins.json the live one and the boss fog's sky. Any other file changed for Russet says so at the top.
+Metal Shaders' settings screen (shade/ShadeSettingsScreen.java) is left out: its settings are rows of Russet's video settings.
 Russet's own files here, and Russet's changes to the others, are under the PolyForm Shield License 1.0.0 (../LICENSE).
+
+The shaders' Soft style (src/main/java/mcopt/metal/shade/ShadeSoft.java, src/main/resources/mcopt/shade/shade_soft.metal and
+the Soft parts of shade_look.metal) is ported from Mellow (https://modrinth.com/shader/mellow,
+https://codeberg.org/TheCMK/mellow-shader), version 3.5, by TheCMK, Copyright (c) 2026 TheCMK, MIT License (its licence file
+as it stands: LICENSES/MIT-Mellow.txt): its time-of-day weights, colour scheme, sky, lighting, border and air fog, stars,
+square sun and moon, exposure and vibrance. The tone curve (shadeUchimura) is Uchimura 2017 as written in glsl-tone-map
+(https://github.com/dmnsgn/glsl-tone-map), Copyright (C) 2019 Damien Seguin, MIT License (LICENSES/MIT-glsl-tone-map.txt),
+which Mellow uses. Russet's port, Metal code of its own, is under the PolyForm Shield License 1.0.0 with those notices kept.
 
 
 Russet also carries Metal Shaders 1.2.6-alpha (mcopt-shade, https://github.com/GaelQuinta/minecraft-metal-shaders,

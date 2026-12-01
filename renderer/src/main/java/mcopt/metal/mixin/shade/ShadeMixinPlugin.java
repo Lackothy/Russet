@@ -1,4 +1,4 @@
-// Modified for Russet: applies nothing when Switch has the renderer off. With the shaders off the pause menu keeps nothing: their switch is on Russet's Shaders page.
+// Modified for Russet: applies nothing when Switch has the renderer off, and its mixins wherever the shaders are loaded, as they can be switched while the game runs (ShadeLiveMixin).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -40,8 +40,8 @@ public final class ShadeMixinPlugin implements IMixinConfigPlugin {
 	@Override
 	public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
 		if (!mcopt.metal.Switch.ON) return false;
-		if (mixinClassName.endsWith(".ShadeFaceShadeMixin")) return mcopt.metal.shade.Shade.ENABLED && mcopt.metal.shade.terrain.ShadeTerrain.LIT;
-		return mcopt.metal.shade.Shade.ENABLED;
+		if (mixinClassName.endsWith(".ShadeFaceShadeMixin")) return mcopt.metal.shade.Shade.INSTALLED && mcopt.metal.shade.terrain.ShadeTerrain.LIT;
+		return mcopt.metal.shade.Shade.INSTALLED;
 	}
 
 	@Override

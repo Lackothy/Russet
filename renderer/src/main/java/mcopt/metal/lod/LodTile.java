@@ -1,4 +1,5 @@
-// Modified for Russet: the tile's blended biome colours while it is made (blend).
+// Modified for Russet: the tile's blended biome colours while it is made (blend); ice over its water (frozen); the End's floating
+// columns (depth, EMPTY).
 package mcopt.metal.lod;
 
 import net.minecraft.core.Holder;
@@ -8,6 +9,8 @@ import net.minecraft.world.level.block.state.BlockState;
 final class LodTile {
 	static final int SIZE = 64, CELLS = SIZE * SIZE;
 	static final short DRY = Short.MIN_VALUE;
+	/** Russet: a column with nothing in it (the End's void): its height. */
+	static final short EMPTY = -512;
 	static final int SOURCE_NOISE = 1, SOURCE_CHUNKS = 2;
 
 	final int level, x0, z0, size;
@@ -17,6 +20,9 @@ final class LodTile {
 	final int[] side;
 	final int[] below;
 	final boolean[] fringe;
+	/** Russet: the water is covered with ice (wet, but no open water: LodClip.waterDepthBits). */
+	final boolean[] frozen;
+	final byte[] depth;
 	final int[] tex;
 	final BlockState[] state;
 	final Holder<Biome>[] biome;
@@ -51,6 +57,8 @@ final class LodTile {
 		this.top = new int[n];
 		this.side = new int[n];
 		this.below = new int[n];
+		this.frozen = new boolean[n];
+		this.depth = new byte[n];
 		this.fringe = new boolean[n];
 		this.tex = new int[n];
 		this.state = new BlockState[n];

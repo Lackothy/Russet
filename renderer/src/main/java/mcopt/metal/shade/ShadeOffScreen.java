@@ -1,3 +1,4 @@
+// Modified for Russet: titled Russet Shaders.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -22,7 +23,7 @@ import net.minecraft.network.chat.Component;
 
 public final class ShadeOffScreen extends OptionsSubScreen {
 	public ShadeOffScreen(Screen lastScreen) {
-		super(lastScreen, Minecraft.getInstance().options, Component.literal("Metal Shaders"));
+		super(lastScreen, Minecraft.getInstance().options, Component.literal("Russet Shaders"));
 	}
 
 	@Override

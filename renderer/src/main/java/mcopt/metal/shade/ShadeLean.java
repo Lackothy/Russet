@@ -1,3 +1,4 @@
+// Modified for Russet: no lean Nether variant where the Soft style draws the Nether (ShadeConfig.SOFT_DIMS).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -43,7 +44,8 @@ public final class ShadeLean {
 		}
 		if (dimension == ShadeFrame.DIM_OVERWORLD && (!mcopt.metal.shade.water.WaterFlowScan.near()
 			|| mcopt.metal.shade.vl.VlConfig.live("mcopt.shade.water.falls", 1f) <= 0f)) t |= ShadeMsl.LEAN_NOFALLS;
-		if (dimension == ShadeFrame.DIM_NETHER && mcopt.metal.shade.dims.ShadeDims.netherLean()) t |= ShadeMsl.LEAN_NETHER;
+		// Russet: not under Soft, which lights the Nether itself (the variant has only the dims module's or the game's look)
+		if (dimension == ShadeFrame.DIM_NETHER && mcopt.metal.shade.dims.ShadeDims.netherLean() && !ShadeConfig.SOFT_DIMS) t |= ShadeMsl.LEAN_NETHER;
 		if (!mcopt.metal.shade.weather.ShadeWeather.ON || mcopt.metal.shade.weather.ShadeWeather.dry()) t |= ShadeMsl.LEAN_DRY;
 		if (!mcopt.metal.shade.light.DynLights.ON || mcopt.metal.shade.light.DynLights.activeCount() == 0) t |= ShadeMsl.LEAN_NODL;
 		if (mcopt.metal.shade.dims.DimsConfig.aurora() == 0 || mcopt.metal.shade.dims.ShadeDims.aurora() <= 0.002f

@@ -1,3 +1,4 @@
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -43,7 +44,7 @@ public final class ShadeShadows {
 	}
 
 	public static void afterRender() {
-		if (!Shade.ENABLED || !ShadowConfig.SHADOWS) return;
+		if (!Shade.on() || !ShadowConfig.SHADOWS) return;
 		long map = ShadowPass.texture();
 		if (map != boundMap) {
 			boundMap = map;

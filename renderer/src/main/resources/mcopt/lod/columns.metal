@@ -1,4 +1,7 @@
-// Modified for Russet: grain on untextured far terrain and shading from the heightfield around it (compLook).
+// Modified for Russet: grain on untextured far terrain and shading from the heightfield around it (compLook); the shaders' Soft
+// style's fog, with the End storm's haze, and tone curve (compSoftFog); far water as the shaders draw water (compSoftWater); fast
+// math for those per-pixel parts; the water under the real water's from every level with crown words (MESH_UNDER), and wet cells'
+// skirts drawn as that water too (kind 3).
 // Far terrain (mcopt.metal.lod, -Dmcopt.lod=true), drawn per screen column.
 //
 // The far terrain is a clipmap of block columns: level L holds an N x N window of cells 2^L blocks wide around the camera,
@@ -937,6 +940,13 @@ struct CompFrame {
     float4 tex;
     float4 look;
     float4 glow[16];
+    float4 soft[6];      // Russet: the shaders' Soft style (ShadeSoft.far; soft[1].w 0: off): sky top + fog amount, sky ground +
+                         // exposure, glare + night, the moon's light + day, the fog's sun + the border fog's distance, the sun's
+                         // direction + the camera's height (compSoftFog)
+    float4 water[5];     // Russet: far water as the shaders' water (ShadeSoft.farWater; water[1].w 0: off): the player's water
+                         // colour (linear) + its weight, the sun's or moon's light x the exposure + the clarity, its direction +
+                         // the reflections' strength, the water texture's colour + the glint's strength, the levels that keep
+                         // below colours + the rain (compSoftWater), zw unused
 };
 
 struct CompVOut {
@@ -960,6 +970,9 @@ struct CompSurface {
     float ao;
     float sky;
     uint debug;
+    uint level;       // Russet: the level the surface was drawn from
+    int water;        // Russet: open water's depth at a top (compWaterCell; 0: none)
+    uint below;       // Russet: there, the floor's colour in its light (RGB565), or COMP_NO_BELOW
 };
 
 static inline half3 comp565(uint c) {
@@ -1062,6 +1075,7 @@ static inline bool compShadeBase(constant CompFrame& f, uint2 v, device const ui
     s.ao = 1.0;
     s.sky = (v.y & (REC_UNDER_CROWN)) != 0u || ((v.y & REC_CROWN) != 0u && s.face == FACE_BOTTOM) ? f.quadDepth.z : 1.0;
     uint level = (v.y >> 20) & 15u;
+    s.level = level;
     bool crownHit = (v.y & REC_CROWN) != 0u;
     s.debug = level != 0u ? 6u : (v.y & REC_UNDER_CROWN) != 0u ? 5u : 0u;
     if (s.face == FACE_PLANT) {
@@ -1223,17 +1237,21 @@ static inline void compLook(constant CompFrame& f, uint2 v, device const uint* g
                             float2(-1, 0), float2(-0.70710678, -0.70710678), float2(0, -1), float2(0.70710678, -0.70710678)};
     bool top = s.face == FACE_TOP;
     float occ = 0.0, weight = 0.0;
+    float r[3], ir[3];
+    for (int k = 0; k < 3; k++) {
+        r[k] = max(radii[k], float(cell));
+        ir[k] = 1.0 / r[k];
+    }
     for (int d = 0; d < 8; d++) {
         float facing = top ? 1.0 : dot(dirs[d], n.xz);
         if (facing < 0.5) continue;
         float rise = 0.0;
         for (int k = 0; k < 3; k++) {
-            float r = max(radii[k], float(cell));
-            float2 q = at + dirs[d] * r;
+            float2 q = at + dirs[d] * r[k];
             int cx = (int(floor(q.x)) + f.origin.x) >> level, cz = (int(floor(q.y)) + f.origin.z) >> level;
-            rise = max(rise, (float(compTopAt(f, geom, level, cx, cz)) - y) / r);
+            rise = max(rise, (float(compTopAt(f, geom, level, cx, cz)) - y) * ir[k]);
         }
-        float sine = rise / sqrt(1.0 + rise * rise);
+        float sine = rise * fast::rsqrt(1.0 + rise * rise);
         occ += facing * (top ? sine * sine : sine);
         weight += facing;
     }
@@ -1253,12 +1271,183 @@ struct CompVanillaOut {
     float depth [[depth(less)]];
 };
 
-static inline half3 compFog(constant CompFrame& f, float3 rel, half3 lit) {
+// Russet: the library is compiled with safe math (mcl_cols_new: a walk whose exit test met a NaN might never end), which makes
+// every pow, exp and sqrt here precise and slow. The Soft fog, tone curve and water below run on every far pixel and have no
+// loop to end, so they take the fast versions: with them precise, the fog alone cost about 2 ms a frame at 2576x1617 from 200
+// blocks up (2026-12-01, the look scene's GPU profile at a player's spot). Undefined again after compSoftWater.
+#define pow fast::pow
+#define exp fast::exp
+#define sqrt fast::sqrt
+
+// Russet: the shaders' Soft style (ShadeSoft, shade_soft.metal and shade_look.metal, ported from Mellow by TheCMK, MIT,
+// LICENSES/MIT-Mellow.txt; the Uchimura curve as glsl-tone-map writes it, Damien Seguin, MIT, LICENSES/MIT-glsl-tone-map.txt), as
+// the real terrain draws it with the shaders on without HDR. lit's light (skyLight, faceShade) is Soft's light x the exposure
+// ^ (1 / 2.2), so lit ^ 2.2 is about the linear colour lit by it: into the sky over the border fog's last stretch, through the air
+// fog, then Uchimura, gamma 2.2 and vibrance 1.2.
+static inline float3 compSoftSky(constant CompFrame& f, float3 v) {
+    float d = dot(v, f.soft[5].xyz) * 0.5 + 0.5, up = max(v.y + 0.1, 0.0);
+    return mix(f.soft[0].rgb, f.soft[1].rgb + f.soft[2].rgb * (d * d), 0.03 / (up * up + 0.03));
+}
+
+static inline float compSoftPhase(float a, float g) {
+    float g2 = g * g;
+    return 0.0795775 * (1.5 * ((1.0 - g2) / (2.0 + g2)) * ((1.0 + a * a) / (1.0 + g2 - 2.0 * g * a)) + g * a);
+}
+
+static inline float3 compUchimura(float3 x) {
+    const float P = 1.0, a = 1.0, m = 0.22, l = 0.4, c = 1.33, b = 0.0;
+    const float l0 = ((P - m) * l) / a, S0 = m + l0, S1 = m + a * l0, C2 = (a * P) / (P - S1), CP = -C2 / P;
+    float3 w0 = 1.0 - smoothstep(0.0, m, x);
+    float3 w2 = step(m + l0, x);
+    float3 w1 = 1.0 - w0 - w2;
+    float3 T = m * pow(max(x / m, 1e-9), float3(c)) + b;
+    float3 S = P - (P - S1) * exp(CP * (x - S0));
+    float3 Lin = m + a * (x - m);
+    return T * w0 + Lin * w1 + S * w2;
+}
+
+static inline half3 compSoftFogLinear(constant CompFrame& f, float3 rel, float3 c) {
+    float e = f.soft[1].w;
+    float d = length(rel);
+    float3 v = rel / max(d, 1e-4);
+    float F = f.soft[4].w;
+    float s = d / F;
+    s *= s;
+    s *= s;
+    s *= s;
+    float k = min(1.0, (1.0 - smoothstep(F - 32.0, F - 16.0, d)) * exp(-3.0 * s));
+    if (k < 1.0) c = mix(compSoftSky(f, v) * e, c, k);
+    if (f.soft[2].w > 1.5) c = mix(c, compSoftSky(f, v) * e, 1.0 - exp(-d / f.soft[2].w));
+    float amount = f.soft[0].w;
+    if (amount > 1e-5) {
+        float y = v.y * min(F, d) + f.soft[5].w;
+        float density = (0.12 + (1.0 - saturate((y - 60.0) / 40.0)) * 0.15) * amount * 0.25;
+        const float scatter = 0.02, extinction = 0.0225;
+        float fms = scatter * (1.0 - exp(-100.0 * density * extinction)) / extinction;
+        float ms = 0.0795775 * fms / (1.0 - fms);
+        float VdotL = dot(v, f.soft[5].xyz);
+        float3 S = f.soft[1].rgb * 0.3183099;
+        if (f.soft[2].w < 0.99) S += f.soft[4].rgb * (0.5 * (compSoftPhase(VdotL, 0.6) + ms));
+        if (f.soft[3].w < 0.01) S += f.soft[3].rgb * (f.soft[2].w * 0.5 * (compSoftPhase(-VdotL, 0.6) + ms));
+        float T = exp(-extinction * min(d, 128.0) * density);
+        c = c * T + S * (e * (1.0 - T) * scatter / extinction);
+    }
+    float3 y = pow(saturate(compUchimura(c)), 1.0 / 2.2);
+    float mn = min(y.r, min(y.g, y.b)), mx = max(y.r, max(y.g, y.b));
+    float sat = (1.0 - saturate(mx - mn)) * saturate(1.0 - mx) * dot(y, float3(0.299, 0.587, 0.114)) * 5.0;
+    return half3(saturate(mix(y, mix(float3((mn + mx) * 0.5), y, 1.2), sat)));
+}
+
+static inline half3 compSoftFog(constant CompFrame& f, float3 rel, half3 lit) {
+    return compSoftFogLinear(f, rel, pow(max(float3(lit), 0.0), 2.2));
+}
+
+// Russet: far water as the shaders' water draws it (water.metal shadeWaterAbove), so that it meets the real water at the edge of
+// the render distance: the floor seen through it, absorbed along the view and along the light's way down, the light scattered in
+// it, the sky reflected by Fresnel and the sun's or moon's glint; not the waves, screen reflections, caustics or foam, which far
+// off average out or aren't there. In compSoftFog's units (linear x the exposure). The absorption is theirs (shadeWaterSigmaALin):
+// from the biome's water colour (the cell's water over the water texture's colour, water[3]), mixed toward the player's
+// (water[0]) and divided by the clarity (water[1].w). Where a level keeps the floor's colour in its light under the water (the
+// below colour, LodColors.floorLit) the cell's water and floor come apart (its top colour is 0.71 of the water over 0.29 of that);
+// elsewhere the water is taken as the game's default colour and the floor is what is left. The floor is lit again as Soft lights
+// it at that depth (sky light a level less a block down: the ambient by it, the sun by its fourth power, shadeLitSoft) in place of
+// the game's lightmap (LodColors.DEPTH_LIGHT).
+#define COMP_NO_BELOW 0xFFFFFFFFu
+
+static inline bool compWaterCell(constant CompFrame& f, device const uint* geom, device const uint* color, device const uint* crowns, bool fill,
+                                 thread CompSurface& s) {
+    s.water = 0;
+    s.below = COMP_NO_BELOW;
+    if (!s.wet || s.face != FACE_TOP) return false;
+    float3 p = s.rel + f.camFrac.xyz;
+    int logN = f.origin.w, m = (1 << logN) - 1;
+    int cx = (int(floor(p.x)) + f.origin.x) >> s.level, cz = (int(floor(p.z)) + f.origin.z) >> s.level;
+    uint idx = (s.level << (2u * uint(logN))) + uint(((cz & m) << logN) | (cx & m));
+    uint g = geom[idx];
+    if ((g & (GEOM_WET | GEOM_CROWN)) != GEOM_WET) return false;
+    s.water = int((g >> 15) & 63u);
+    if (float(s.level) < f.water[4].x) s.below = (crowns[idx] >> 12) & 0xFFFFu;
+    if (fill) s.albedo = comp565(color[idx] & 0xFFFFu);
+    return s.water > 0;
+}
+
+static inline float compDepthLight(float d) {
+    float level = saturate((15.0 - d) / 15.0);
+    float light = level / (4.0 - 3.0 * level), inv = 1.0 - light;
+    return light + (1.0 - inv * inv * inv * inv - light) * 0.5;
+}
+
+static inline float3 compSoftFloor(constant CompFrame& f, float3 floorLit, float d) {
+    float dl = compDepthLight(d);
+    float3 albedo = dl > 1e-3 ? saturate(floorLit / dl) : float3(0.0);
+    float s = saturate((15.0 - d) / 15.0), s2 = s * s;
+    float3 sun = f.water[1].rgb * max(f.water[2].y, 0.0);
+    float3 ambient = max(pow(f.skyLight.rgb * f.faceShade.x, 2.2) - sun, 0.0);
+    return pow(albedo, 2.2) * (ambient * s + sun * (s2 * s2));
+}
+
+static inline float3 compWaterSigmaA(float3 tintLinear) {
+    return float3(0.26, 0.07, 0.035) + 0.09 * -log(max(tintLinear, float3(0.004)));
+}
+
+static inline float compWaterFresnel(float cosT) {
+    float m = 1.0 - saturate(cosT), m2 = m * m;
+    return 0.0204 + 0.9796 * m2 * m2 * m;
+}
+
+static inline float compGgxSpec(float3 n, float3 v, float3 l, float alpha) {
+    float3 h = normalize(l - v);
+    float nh = saturate(dot(n, h)), nl = saturate(dot(n, l)), nv = max(dot(n, -v), 1e-3);
+    float a2 = alpha * alpha;
+    float dd = nh * nh * (a2 - 1.0) + 1.0;
+    float D = a2 / (3.14159265 * dd * dd);
+    float gv = nl * sqrt(nv * nv * (1.0 - a2) + a2), gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+    return 3.14159265 * D * (0.5 / max(gv + gl, 1e-5)) * nl * compWaterFresnel(dot(h, -v));
+}
+
+static inline float3 compSoftWater(constant CompFrame& f, thread const CompSurface& s, bool surface) {
+    float d = float(s.water);
+    float3 top = float3(s.albedo), tex = max(f.water[3].rgb, float3(1e-3)), floorLit, w;
+    if (s.below != COMP_NO_BELOW) {
+        floorLit = float3(comp565(s.below));
+        w = saturate((top - 0.29 * floorLit) / 0.71);
+    } else {
+        w = tex * float3(0.2471, 0.4627, 0.8941);
+        floorLit = saturate((top - 0.71 * w) / 0.29);
+    }
+    float3 sigmaA = compWaterSigmaA(pow(saturate(w / tex), 2.2));
+    if (f.water[0].w > 0.0) sigmaA = mix(sigmaA, compWaterSigmaA(f.water[0].rgb), f.water[0].w);
+    float sigmaS = 0.022 / f.water[1].w;
+    float3 sigmaT = sigmaA / f.water[1].w + sigmaS;
+    float dist = length(s.rel);
+    float3 v = s.rel / max(dist, 1e-4);
+    float cosV = max(-v.y, 0.02);
+    float lView = d / cosV;
+    float3 light = pow(f.skyLight.rgb * f.faceShade.x, 2.2);
+    float3 body = compSoftFloor(f, floorLit, d) * exp(-sigmaT * (lView + d))
+        + light * exp(-sigmaT * 2.0) * (sigmaS / sigmaT) * 0.8 * (1.0 - exp(-sigmaT * min(lView, 512.0)));
+    if (!surface) return body;
+    float3 refl = compSoftSky(f, float3(v.x, abs(v.y), v.z)) * f.soft[1].w;
+    float alpha = 0.035 + 0.10 * saturate(dist / 110.0) + 0.06 * f.water[4].y;
+    float3 glint = f.water[1].rgb * min(compGgxSpec(float3(0.0, 1.0, 0.0), v, f.water[2].xyz, alpha), 60.0);
+    return mix(body, refl, compWaterFresnel(cosV) * f.water[2].w) + glint * (f.water[2].w * f.water[3].w);
+}
+
+#undef pow
+#undef exp
+#undef sqrt
+
+static inline half3 compVanillaFog(constant CompFrame& f, float3 rel, half3 lit) {
     float cyl = max(length(rel.xz), abs(rel.y));
     float sph = length(rel);
     float fr = saturate((cyl - f.fog.x) / max(f.fog.y - f.fog.x, 1e-3));
     float fe = saturate((sph - f.fog.z) / max(f.fog.w - f.fog.z, 1e-3));
     return mix(lit, half3(f.fogColor.rgb), half(max(fr, fe) * f.fogColor.a));
+}
+
+static inline half3 compFog(constant CompFrame& f, float3 rel, half3 lit) {
+    if (f.soft[1].w > 0.0) return compSoftFog(f, rel, lit);
+    return compVanillaFog(f, rel, lit);
 }
 
 fragment CompVanillaOut lod_comp_vanilla(CompVOut in [[stage_in]], constant CompFrame& f [[buffer(22)]], device const uint2* img [[buffer(23)]],
@@ -1270,7 +1459,12 @@ fragment CompVanillaOut lod_comp_vanilla(CompVOut in [[stage_in]], constant Comp
     if (!compSurface(f, in.position, img, geom, color, crowns, texWords, palette, atlas, smp, s)) discard_fragment();
     float shade = s.face == FACE_TOP || s.face == FACE_PLANT ? f.faceShade.x : s.face == FACE_BOTTOM ? f.faceShade.y : (s.face <= FACE_XN ? f.faceShade.w : f.faceShade.z);
     CompVanillaOut o;
-    o.color = half4(compFog(f, s.rel, s.albedo * half3(shade * s.ao * s.sky * f.skyLight.rgb)), 1.0h);
+    // Russet: with the shaders' Soft style, far water as their water draws it, in place of the cell's colour lit; the Soft fog
+    // called once (see lod_mesh_vanilla)
+    bool water = f.water[1].w > 0.0 && compWaterCell(f, geom, color, crowns, false, s);
+    half3 lit = water ? half3(0.0h) : s.albedo * half3(shade * s.ao * s.sky * f.skyLight.rgb);
+    if (f.soft[1].w > 0.0) o.color = half4(compSoftFogLinear(f, s.rel, water ? compSoftWater(f, s, true) : fast::pow(max(float3(lit), 0.0), 2.2)), 1.0h);
+    else o.color = half4(compVanillaFog(f, s.rel, lit), 1.0h);
     if (f.tex.w == 1.0) {
         const half3 dc[8] = {half3(0.5h), half3(0, 1, 0), half3(1, 0, 0), half3(0, 0, 1), half3(1, 0, 1), half3(0, 1, 1), half3(1, 1, 0), half3(0)};
         o.color = half4(dc[s.debug & 7u] * half(0.5 + 0.5 * s.ao), 1.0h);
@@ -1816,9 +2010,9 @@ static inline void meshCullBlock(constant MeshFrame& f, device const uint4* tabl
     if (fake) {
         if (L != 0 || !meshMasked(f, mask, 0, bx, bz)) return;
     } else if (!meshRightLevel<(MODE != 0)>(f, mask, L, bx, bz)) {
-        if (L != 0 || !meshRightLevelNoMask<(MODE != 0)>(f, L, bx, bz)) return;
-        occOnly = (f.opts.z & 16) != 0;
-        under = MODE == 0 && f.caps.w != 0;
+        if (!meshRightLevelNoMask<(MODE != 0)>(f, L, bx, bz)) return;
+        occOnly = L == 0 && (f.opts.z & 16) != 0;
+        under = MODE == 0 && L < f.caps.w;
         if (!occOnly && !under) return;
     }
     uint4 e;
@@ -2261,6 +2455,9 @@ static inline MeshVOut meshQuadCorner(constant CompFrame& f, uint w0, uint w1, i
     int plane = face == FACE_TOP || face == FACE_BOTTOM ? y0 - f.origin.y
         : face <= FACE_XN ? (((tx << 6) + x) << L) - f.origin.x : (((tz << 6) + z) << L) - f.origin.z;
     o.info = face | kind << 3 | uint(L) << 5 | uint(plane) << 9;
+    // Russet: a wet cell's skirt (the mesher's kind 3, lodmesh.c LM_K_WATER): the water's body, behind everything as meshUnder's fill
+    // (reversed z: the far plane is 0)
+    if (kind == 3u) o.position.z *= 1e-3;
 #ifdef MESH_BENCH_ID
     o.info = id + 1u;
 #endif
@@ -2466,10 +2663,10 @@ static inline int meshSkirtFloor(constant MeshFrame& mf, device const uint4* tab
     return lo == 100000 ? -512 : max(lo - 1, -512);
 }
 
-static inline void meshUnder(device const uint* geom, int4 origin, uint w0, int tx, int tz, thread MeshVOut& o) {
+static inline void meshUnder(device const uint* geom, int4 origin, uint w0, int tx, int tz, uint L, thread MeshVOut& o) {
     int m = (1 << origin.w) - 1;
     int x = (tx << 6) + int(w0 & 127u), z = (tz << 6) + int((w0 >> 7) & 127u);
-    if ((geom[((z & m) << origin.w) | (x & m)] & GEOM_WET) == 0u) {
+    if ((geom[(L << uint(2 * origin.w)) + uint(((z & m) << origin.w) | (x & m))] & GEOM_WET) == 0u) {
         o.position = float4(0.0, 0.0, -2.0, 1.0);
         return;
     }
@@ -2500,7 +2697,7 @@ vertex MeshVOut lod_mesh_vs2(uint vid [[vertex_id]], uint iid [[instance_id]], c
             return o;
         }
         MeshVOut o = meshCorner(f, mi, arena, r.x * 4u + (vid & 3u));
-        if ((mi.a.y & MESH_UNDER) != 0u) meshUnder(geom, f.origin, arena[(mi.a.x + r.x) * 2u], int(mi.a.z), int(mi.a.w), o);
+        if ((mi.a.y & MESH_UNDER) != 0u) meshUnder(geom, f.origin, arena[(mi.a.x + r.x) * 2u], int(mi.a.z), int(mi.a.w), (mi.a.y >> 8) & 15u, o);
         return o;
     }
     int tz = int(r.w << 12) >> 12;
@@ -2512,7 +2709,7 @@ vertex MeshVOut lod_mesh_vs2(uint vid [[vertex_id]], uint iid [[instance_id]], c
     }
     MeshVOut o = meshQuadCorner(f, r.x, w1, int(r.z), tz, L, false, int4(0), vid & 3u, sidx);
     if (((r.w >> 25) & 3u) != 0u) o.info = 7u | ((r.w >> 25) & 3u) << 3;
-    if ((r.w & (1u << 27)) != 0u) meshUnder(geom, f.origin, r.x, int(r.z), tz, o);
+    if ((r.w & (1u << 27)) != 0u) meshUnder(geom, f.origin, r.x, int(r.z), tz, uint(L), o);
     return o;
 }
 
@@ -2532,6 +2729,12 @@ static inline void meshSurface(constant CompFrame& f, float4 pos, uint info, dev
     float t = pc / (abs(dc) < 1e-12 ? (dc < 0.0 ? -1e-12 : 1e-12) : dc);
     s.rel = D * max(t, 0.0);
     s.depth = pos.z;
+    // Russet: a wet cell's skirt (kind 3 on a wall, lodmesh.c LM_K_WATER) is its cell's water body, as the fill (kind 3 on a top) is
+    // under the real water: a top, half a block into its own cell from the wall
+    if (kind == 3u && !flat) {
+        s.rel -= face == FACE_XP ? float3(0.5, 0.0, 0.0) : face == FACE_XN ? float3(-0.5, 0.0, 0.0) : face == FACE_ZP ? float3(0.0, 0.0, 0.5) : float3(0.0, 0.0, -0.5);
+        face = FACE_TOP;
+    }
     s.face = face;
     float3 p = s.rel + f.camFrac.xyz;
     int ax = f.origin.x + int(floor(p.x)), az = f.origin.z + int(floor(p.z));
@@ -2769,13 +2972,36 @@ fragment half4 lod_mesh_vanilla(MeshVOut in [[stage_in]], constant CompFrame& f 
     seamDissolve(f, in.info, table, geom, color, s, record);
 #endif
     compShade(f, uint2(1u, record), geom, color, crowns, texWords, palette, atlas, smp, s);
-    float shade = s.face == FACE_TOP ? f.faceShade.x : s.face == FACE_BOTTOM ? f.faceShade.y : (s.face <= FACE_XN ? f.faceShade.w : f.faceShade.z);
-#ifdef SEAM_THIN
-    half3 lit = s.albedo * half(shade);
-    seamThin(f, in.info, s, geom, color, crowns, lit);
-    half4 o = half4(compFog(f, s.rel, lit * half3(s.ao * meshLight(f, s, record))), 1.0h);
+    // Russet: with the shaders' Soft style, far water as their water draws it, in place of the cell's colour lit. The fill
+    // (kind 3, meshUnder) lies at the water's surface under the real water, which reads it as the floor right under it (at the
+    // edge of the render distance, where the game draws no floor), so it draws the water's body there, and the real water
+    // adds its own reflections. The Soft fog is called once, on whichever colour: with a second call (a second copy of it in
+    // the shader) the water's pixels cost about a millisecond a frame more at 1920x1080 than the land's (the look tour's high
+    // view, 2026-11-29), far more than their own sums.
+    bool fill = ((in.info >> 3) & 3u) == 3u;
+#ifdef LOD_TIME_NO_WATER
+    bool water = false;
 #else
-    half4 o = half4(compFog(f, s.rel, s.albedo * half3(shade * s.ao * meshLight(f, s, record))), 1.0h);
+    bool water = f.water[1].w > 0.0 && compWaterCell(f, geom, color, crowns, fill, s);
+#endif
+    half3 lit = half3(0.0h);
+    float3 waterLit = float3(0.0);
+    if (water) {
+        waterLit = compSoftWater(f, s, !fill);
+    } else {
+        float shade = s.face == FACE_TOP ? f.faceShade.x : s.face == FACE_BOTTOM ? f.faceShade.y : (s.face <= FACE_XN ? f.faceShade.w : f.faceShade.z);
+#ifdef SEAM_THIN
+        lit = s.albedo * half(shade);
+        seamThin(f, in.info, s, geom, color, crowns, lit);
+        lit *= half3(s.ao * meshLight(f, s, record));
+#else
+        lit = s.albedo * half3(shade * s.ao * meshLight(f, s, record));
+#endif
+    }
+#ifdef LOD_TIME_NO_SOFT_FOG
+    half4 o = half4(compVanillaFog(f, s.rel, water ? half3(waterLit) : lit), 1.0h);
+#else
+    half4 o = half4(f.soft[1].w > 0.0 ? compSoftFogLinear(f, s.rel, water ? waterLit : fast::pow(max(float3(lit), 0.0), 2.2)) : compVanillaFog(f, s.rel, lit), 1.0h);
 #endif
 #ifdef SEAM_TAA
     o.rgb = seamTaa(f, tf, hist, in.info, s, color, o.rgb);

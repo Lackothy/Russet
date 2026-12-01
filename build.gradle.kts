@@ -193,6 +193,7 @@ loom {
             if (!hasProperty("metal")) {
                 vmArg("-Drusset.renderer=mojang")
             }
+            findProperty("tour")?.let { vmArg("-Drusset.tour=$it") }
             if (hasProperty("frames")) {
                 vmArg("-Drusset.tour.frames=true")
                 findProperty("frameCases")?.let { vmArg("-Drusset.tour.frames.cases=$it") }
@@ -294,7 +295,8 @@ tasks.jar {
     from(files("LICENSE", "NOTICE")) {
         into("licenses/russet")
     }
-    from(files("renderer/LICENSE", "renderer/NOTICE", "renderer/LICENSES/MIT-Photon.txt")) {
+    from(files("renderer/LICENSE", "renderer/NOTICE", "renderer/LICENSES/MIT-Photon.txt", "renderer/LICENSES/MIT-Mellow.txt",
+        "renderer/LICENSES/MIT-glsl-tone-map.txt")) {
         into("licenses/mcopt")
     }
     from(files("rain/LICENSE", "rain/NOTICE")) {

@@ -1,4 +1,4 @@
-// Modified for Russet: see-through sections tested against the depth pyramid, in the unit test's encoder (mco_frag_t_occ).
+// Modified for Russet: see-through sections tested against the depth pyramid, in the unit test's encoder (mco_frag_t_occ); the library made again while the game runs, for the shaders switched on or off (mco_library_new, mco_relib).
 // Our own near terrain (mcopt.metal.own, -Dmcopt.own=true): its library, the per-frame cull (a compute pass in the pre command
 // buffer, as the far terrain's) and the two instanced indirect draws (solid, cutout) into the level's open render encoder.
 // Only called with -Dmcopt.own; the backend's own paths never reach it.
@@ -120,24 +120,11 @@ static void ownErr(NSError *e, const char *what, char *err, int cap) {
 	if (err && cap > 0) snprintf(err, cap, "%s: %s", what, e ? e.description.UTF8String : "unknown error");
 }
 
-Own *mco_new(Ctx *ctx, const char *source, int compact, int fat, int cpuClip, char *err, int errCap) {
+static int ownMake(Own *w, id<MTLLibrary> lib, char *err, int errCap) {
+	Ctx *ctx = w->ctx;
+	int compact = w->compact, fat = w->fat, cpuClip = w->cpuClip;
 	@autoreleasepool {
-		MTLCompileOptions *o = [[MTLCompileOptions new] autorelease];
-		o.languageVersion = MTLLanguageVersion3_0;
-		o.mathMode = MTLMathModeFast;
 		NSError *e = nil;
-		id<MTLLibrary> lib = [ctx->device newLibraryWithSource:[NSString stringWithUTF8String:source] options:o error:&e];
-		if (!lib) {
-			ownErr(e, "own terrain.metal", err, errCap);
-			return NULL;
-		}
-		Own *w = calloc(1, sizeof(Own));
-		w->ctx = ctx;
-		w->library = lib;
-		w->compact = compact;
-		w->fat = fat;
-		w->cpuClip = cpuClip;
-		w->functions = [NSMutableDictionary new];
 		const char *kernels[] = {"own_reset", "own_cull", "own_finish", "own_clear_vis", "own_hiz0", "own_hizn", "own_occ", "own_finish_b", "own_q_reset",
 			"own_q_size", "own_q_a", "own_q_b", "own_q_finish", "own_clear_words", "frag_reset", "frag_cull", "frag_finish", "own_hiz_tile", "own_hiz_pad",
 			"own_so_clear", "own_so_raster", "own_so_mip0", "own_so_fill", "own_qstat", "own_q_pre", "own_cull_r", "own_q_bu", "own_q_size2", "own_q_bq", "own_q_bf", "own_hiz_top", "own_hiz_tile_g", "own_qrec_verify"};
@@ -149,7 +136,7 @@ Own *mco_new(Ctx *ctx, const char *source, int compact, int fat, int cpuClip, ch
 			*slots[i] = fn ? [ctx->device newComputePipelineStateWithFunction:fn error:&e] : nil;
 			if (!*slots[i]) {
 				ownErr(e, kernels[i], err, errCap);
-				return NULL;
+				return 1;
 			}
 		}
 		MTLFunctionConstantValues *vcv = [[MTLFunctionConstantValues new] autorelease];
@@ -185,7 +172,7 @@ Own *mco_new(Ctx *ctx, const char *source, int compact, int fat, int cpuClip, ch
 			id<MTLFunction> fs = [lib newFunctionWithName:@"own_fs" constantValues:cv error:&e];
 			if (!fs) {
 				ownErr(e, "own_fs", err, errCap);
-				return NULL;
+				return 1;
 			}
 			if (c == 4) w->fsCutoutLevel = fs;
 			else if (c == 3) w->fsSolidLevel = fs;
@@ -196,17 +183,8 @@ Own *mco_new(Ctx *ctx, const char *source, int compact, int fat, int cpuClip, ch
 		w->fsFlat = [lib newFunctionWithName:@"own_fs_flat" constantValues:[[MTLFunctionConstantValues new] autorelease] error:&e];
 		if (!w->vs || !w->vsTranslucent || !w->vsQuads) {
 			snprintf(err, errCap, "own terrain.metal: no own_vs");
-			return NULL;
+			return 1;
 		}
-		MTLDepthStencilDescriptor *dd = [[MTLDepthStencilDescriptor new] autorelease];
-		dd.depthCompareFunction = MTLCompareFunctionGreaterEqual;
-		dd.depthWriteEnabled = YES;
-		w->depth = [ctx->device newDepthStencilStateWithDescriptor:dd];
-		dd.depthCompareFunction = MTLCompareFunctionGreater;
-		w->depthGreater = [ctx->device newDepthStencilStateWithDescriptor:dd];
-		dd.depthCompareFunction = MTLCompareFunctionEqual;
-		dd.depthWriteEnabled = NO;
-		w->depthEqual = [ctx->device newDepthStencilStateWithDescriptor:dd];
 		{
 			MTLFunctionConstantValues *acv = [[MTLFunctionConstantValues new] autorelease];
 			float half = 0.5f;
@@ -216,9 +194,41 @@ Own *mco_new(Ctx *ctx, const char *source, int compact, int fat, int cpuClip, ch
 			w->fsAlpha = [lib newFunctionWithName:@"own_fs_alpha" constantValues:acv error:&e];
 			if (!w->fsAlpha) {
 				ownErr(e, "own_fs_alpha", err, errCap);
-				return NULL;
+				return 1;
 			}
 		}
+	}
+	return 0;
+}
+
+Own *mco_new(Ctx *ctx, const char *source, int compact, int fat, int cpuClip, char *err, int errCap) {
+	@autoreleasepool {
+		MTLCompileOptions *o = [[MTLCompileOptions new] autorelease];
+		o.languageVersion = MTLLanguageVersion3_0;
+		o.mathMode = MTLMathModeFast;
+		NSError *e = nil;
+		id<MTLLibrary> lib = [ctx->device newLibraryWithSource:[NSString stringWithUTF8String:source] options:o error:&e];
+		if (!lib) {
+			ownErr(e, "own terrain.metal", err, errCap);
+			return NULL;
+		}
+		Own *w = calloc(1, sizeof(Own));
+		w->ctx = ctx;
+		w->library = lib;
+		w->compact = compact;
+		w->fat = fat;
+		w->cpuClip = cpuClip;
+		w->functions = [NSMutableDictionary new];
+		if (ownMake(w, lib, err, errCap)) return NULL;
+		MTLDepthStencilDescriptor *dd = [[MTLDepthStencilDescriptor new] autorelease];
+		dd.depthCompareFunction = MTLCompareFunctionGreaterEqual;
+		dd.depthWriteEnabled = YES;
+		w->depth = [ctx->device newDepthStencilStateWithDescriptor:dd];
+		dd.depthCompareFunction = MTLCompareFunctionGreater;
+		w->depthGreater = [ctx->device newDepthStencilStateWithDescriptor:dd];
+		dd.depthCompareFunction = MTLCompareFunctionEqual;
+		dd.depthWriteEnabled = NO;
+		w->depthEqual = [ctx->device newDepthStencilStateWithDescriptor:dd];
 		uint16_t idx[64 * 6];
 		for (int q = 0; q < 64; q++) {
 			uint16_t b = (uint16_t) (q * 4);
@@ -253,6 +263,84 @@ void mco_shade(Own *w, int on) {
 
 id<MTLLibrary> mco_library(Own *w) {
 	return w->library;
+}
+
+id<MTLLibrary> mco_library_new(Ctx *ctx, const char *source, char *err, int errCap) {
+	@autoreleasepool {
+		MTLCompileOptions *o = [[MTLCompileOptions new] autorelease];
+		o.languageVersion = MTLLanguageVersion3_0;
+		o.mathMode = MTLMathModeFast;
+		NSError *e = nil;
+		id<MTLLibrary> lib = [ctx->device newLibraryWithSource:[NSString stringWithUTF8String:source] options:o error:&e];
+		if (!lib) ownErr(e, "own terrain.metal", err, errCap);
+		return lib;
+	}
+}
+
+// Russet: w draws from lib from now on (not retained: the caller keeps it, and w's first library is never let go either, as the
+// shadow pass keeps pipelines made from it), shaded (mco_shade) or not. The kernels and stages mco_new makes are made from lib
+// first: if one fails, w is left as it was (1, err filled). Then the stage cache, the layouts' pipelines and the kernels made on
+// first use are let go, to be made from lib when next needed; frames still in flight may hold them, so they go a few seconds on.
+int mco_relib(Own *w, id<MTLLibrary> lib, int shade, char *err, int errCap) {
+	if (!w || !lib) return 1;
+	Own *t = calloc(1, sizeof(Own));
+	t->ctx = w->ctx;
+	t->compact = w->compact;
+	t->fat = w->fat;
+	t->cpuClip = w->cpuClip;
+	if (ownMake(t, lib, err, errCap)) {
+		free(t);
+		return 1;
+	}
+	NSMutableArray *old = [NSMutableArray new];
+	id *made[] = {(id *) &w->reset, (id *) &w->cull, (id *) &w->finish, (id *) &w->clearVis, (id *) &w->hiz0, (id *) &w->hizn, (id *) &w->occ,
+		(id *) &w->finishB, (id *) &w->qReset, (id *) &w->qSize, (id *) &w->qA, (id *) &w->qB, (id *) &w->qFinish, (id *) &w->clearWords,
+		(id *) &w->fragReset, (id *) &w->fragCull, (id *) &w->fragFinish, (id *) &w->hizTile, (id *) &w->hizPad, (id *) &w->soClear,
+		(id *) &w->soRaster, (id *) &w->soMip0, (id *) &w->soFill, (id *) &w->qStat, (id *) &w->qPre, (id *) &w->cullR, (id *) &w->qBu,
+		(id *) &w->qSize2, (id *) &w->qBq, (id *) &w->qBf, (id *) &w->hizTop, (id *) &w->hizTileG, (id *) &w->qrecVerify,
+		(id *) &w->vsTranslucent, (id *) &w->vsQuads, (id *) &w->vsModes[0], (id *) &w->vsModes[1], (id *) &w->vsModes[2],
+		(id *) &w->fsSolid, (id *) &w->fsCutout, (id *) &w->fsFlat, (id *) &w->fsTranslucent, (id *) &w->fsSolidLevel,
+		(id *) &w->fsCutoutLevel, (id *) &w->fsAlpha};
+	for (int i = 0; i < (int) (sizeof made / sizeof made[0]); i++) {
+		id *from = (id *) ((char *) t + ((char *) made[i] - (char *) w));
+		if (*made[i]) {
+			[old addObject:*made[i]];
+			[*made[i] release];
+		}
+		*made[i] = *from;
+	}
+	w->vs = w->vsModes[0];
+	free(t);
+	id *lazy[] = {(id *) &w->fragFace, (id *) &w->rpPso, (id *) &w->uoccTest, (id *) &w->uoccFinish, (id *) &w->uoccTestF,
+		(id *) &w->uoccTestFB, (id *) &w->uoccTestFG, (id *) &w->tOccTest, (id *) &w->tOccSum, (id *) &w->tOccCopy, (id *) &w->tieVerifyA,
+		(id *) &w->tieVerifyB, (id *) &w->oracleCopy, (id *) &w->a1sKernel, (id *) &w->fragCullR, (id *) &w->fragSig, (id *) &w->animCopy,
+		(id *) &w->hizTileGS, (id *) &w->fragFinishG, (id *) &w->uoccFinishG};
+	for (int i = 0; i < (int) (sizeof lazy / sizeof lazy[0]); i++) {
+		if (*lazy[i]) {
+			[old addObject:*lazy[i]];
+			[*lazy[i] release];
+			*lazy[i] = nil;
+		}
+	}
+	for (int i = 0; i < w->layoutCount; i++) {
+		if (w->layouts[i].pso) {
+			[old addObject:w->layouts[i].pso];
+			[w->layouts[i].pso release];
+		}
+	}
+	w->layoutCount = 0;
+	w->lastPso = nil;
+	[old addObjectsFromArray:w->functions.allValues];
+	[w->functions removeAllObjects];
+	w->library = lib;
+	w->shade = shade;
+	w->shadeLib[0] = w->shadeLib[1] = nil;
+	w->shadeKey = 0;
+	w->shadeHdrLib = 0;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+		[old release];
+	});
+	return 0;
 }
 
 void mco_shade_built(Own *w, double *out) {

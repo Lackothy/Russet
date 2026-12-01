@@ -1,3 +1,4 @@
+// Modified for Russet: the Soft style's sunlight on the clouds (ShadeSoft).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -21,6 +22,7 @@ import mcopt.metal.shade.Live;
 import mcopt.metal.shade.ShadeFrame;
 import mcopt.metal.shade.ShadeLook;
 import mcopt.metal.shade.ShadeSky;
+import mcopt.metal.shade.ShadeSoft;
 import org.joml.Matrix4f;
 
 public final class CloudParams {
@@ -94,6 +96,8 @@ public final class CloudParams {
 			ShadeSky.transmittanceAbove(Math.max(mid - SEA, 0f) * CloudConfig.altitudeScale() / 1000f, Math.max(sunY, 0.01f), f.mie, t);
 			float k = ShadeSky.SUN_INTENSITY * smoothstep(-0.1f, 0.0f, sunY) * (1f - 0.55f * f.rain) * (1f - 0.5f * f.thunder);
 			for (int i = 0; i < 3; i++) this.light[i] = t[i] * k;
+			// Russet: the Soft style's sun, as irradiance (its light is Mellow's, not the atmosphere's)
+			if (ShadeSoft.on()) for (int i = 0; i < 3; i++) this.light[i] = f.sky.light[i] * (float) Math.PI;
 			this.lightDir[0] = f.sunDir.x;
 			this.lightDir[1] = f.sunDir.y;
 			this.lightDir[2] = f.sunDir.z;

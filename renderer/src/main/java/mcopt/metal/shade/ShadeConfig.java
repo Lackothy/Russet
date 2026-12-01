@@ -1,3 +1,6 @@
+// Modified for Russet: follows Shade.INSTALLED (the shaders loaded, as they can be switched while the game runs) where it read Shade.ENABLED;
+// no art preset to pick (the shaders draw only the Soft style, ShadeSoft); SOFT_DIMS (ShadeSoft.DIMS) here, readable before the game's
+// classes load; TIER and BLOOM_LEVELS read again with the preset (reread).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -19,7 +22,9 @@ import java.util.Locale;
 
 public final class ShadeConfig {
 	public static final boolean LOD = Boolean.parseBoolean(System.getProperty("mcopt.lod", "false"));
-	public static final boolean HDR = Shade.ENABLED && flag("mcopt.shade.hdr", true) && !LOD;
+	public static final boolean HDR = Shade.INSTALLED && flag("mcopt.shade.hdr", true) && !LOD;
+	/** Russet: whether the Soft style draws the Nether and the End too (ShadeSoft.DIMS; mcopt.shade.soft.dims, at start). */
+	public static final boolean SOFT_DIMS = !"false".equals(System.getProperty("mcopt.shade.soft.dims"));
 	public static final int HDR_FORMAT = hdrFormat();
 	public static final boolean BLOOM = HDR && flag("mcopt.shade.bloom", true);
 	public static final boolean AUTO_EXPOSURE = HDR && !"fixed".equalsIgnoreCase(System.getProperty("mcopt.shade.exposure", "auto").trim());
@@ -29,15 +34,16 @@ public final class ShadeConfig {
 	public static final boolean LIGHT2 = flag("mcopt.shade.light2", true);
 	public static final boolean DH_BRIDGE = HDR && flag("mcopt.shade.dhBridge", true);
 	public static final float EV = floatFlag("mcopt.shade.ev", 0f, -4f, 4f);
-	public static final int LOOK = switch (System.getProperty("mcopt.shade.look", "epic").trim().toLowerCase(Locale.ROOT)) {
-		case "storybook" -> 1;
-		case "natural" -> 2;
-		default -> 0;
-	};
-	public static final int TIER = Shade.TIER;
-	public static final int BLOOM_LEVELS = TIER >= 2 ? 7 : 6;
+	public static volatile int TIER = Shade.TIER;
+	public static volatile int BLOOM_LEVELS = TIER >= 2 ? 7 : 6;
 
 	private ShadeConfig() {
+	}
+
+	/** Russet: with the preset (Shade.reread); ShadePost sizes the bloom pyramid again when its levels change. */
+	static void reread() {
+		TIER = Shade.TIER;
+		BLOOM_LEVELS = TIER >= 2 ? 7 : 6;
 	}
 
 	private static int hdrFormat() {
@@ -63,7 +69,7 @@ public final class ShadeConfig {
 
 	static String describe() {
 		return "hdr " + (HDR ? (HDR_FORMAT == 92 ? "rg11b10f" : "rgba16f") : "off") + ", bloom " + BLOOM + ", exposure " + (AUTO_EXPOSURE ? "auto" : "fixed")
-			+ ", pcss " + PCSS + ", sky " + STARS + ", haze " + HAZE + ", light v2 " + LIGHT2 + ", look " + new String[] {"epic", "storybook", "natural"}[LOOK]
+			+ ", pcss " + PCSS + ", sky " + STARS + ", haze " + HAZE + ", light v2 " + LIGHT2 + ", look soft"
 			+ ", preset " + new String[] {"performance", "balanced", "quality", "ultra"}[TIER] + (LOD ? " (mcopt.lod on: no HDR)" : "");
 	}
 }

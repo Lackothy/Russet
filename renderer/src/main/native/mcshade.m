@@ -1,3 +1,4 @@
+// Modified for Russet: the per-encoder GPU profile (-Dmcopt.metal.trace) names mc_shade_pass's passes, times mc_shade_dispatch's and the sky LUT.
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -152,8 +153,10 @@ void mc_shade_lut_render(Enc *enc, ShadeState *s) {
 		rp.colorAttachments[0].texture = s->lut;
 		rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
 		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+		int prof = mc_profile_rp(enc, rp);
 		id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:rp];
 		r.label = @"mcopt shade: sky LUT";
+		if (prof) mc_profile_note(enc, r, 'S', "");
 		[r setRenderPipelineState:s->lutPipeline];
 		[r setFragmentBuffer:frameBuffer offset:frameOffset atIndex:16];
 		[r setFragmentBuffer:lookBuffer ? lookBuffer : frameBuffer offset:lookBuffer ? lookOffset : frameOffset + 1024 atIndex:17];
@@ -412,6 +415,11 @@ void mc_shade_pass(Enc *enc, id<MTLRenderPipelineState> pso, id<MTLTexture> targ
 		}
 		id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:rp];
 		if (label) r.label = [NSString stringWithUTF8String:label];
+		if (rp.sampleBufferAttachments[0].sampleBuffer) {
+			char info[48];
+			snprintf(info, sizeof info, " [%dx%d]", (int) target.width, (int) target.height);
+			mc_profile_note(enc, r, 'S', info);
+		}
 		[r setRenderPipelineState:pso];
 		bindGlobalsRender(r);
 		for (int i = 0; i < count; i++) if (textures[i]) [r setFragmentTexture:textures[i] atIndex:i];
@@ -426,7 +434,7 @@ void mc_shade_dispatch(Enc *enc, id<MTLComputePipelineState> pso, int width, int
 	if (!pso) return;
 	@autoreleasepool {
 		id<MTLCommandBuffer> cb = mc_frame_cmd(enc);
-		id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+		id<MTLComputeCommandEncoder> c = [mc_profiled_compute(enc, cb, MTLDispatchTypeSerial) autorelease];  // Russet: timed when profiled
 		if (label) c.label = [NSString stringWithUTF8String:label];
 		[c setComputePipelineState:pso];
 		if (frameBuffer) [c setBuffer:frameBuffer offset:frameOffset atIndex:16];

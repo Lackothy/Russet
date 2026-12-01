@@ -1,3 +1,5 @@
+// Modified for Russet: leaves keep a share of the sun in the canopy's shadow (shadeLit2, ShadeLook user2.w); the Soft look's
+// light and fog (shadeLit2, shadeFogAir2: shade_soft.metal).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -68,8 +70,14 @@ static inline float3 shadeFinish2(float3 radiance, float vanillaFog, constant Sh
 #endif
 }
 
+// ---- lighting model v2 (E09 steps 1-7, 11) -------------------------------------------------------------------------------
+// M1's directional sky light and foliage terms, plus: a slight wrap on the sun term, the art layer's ambient tint, a warm
+// fill in shadow (light bounced off the sunlit surroundings), a broader block-light curve (hot core, long tail) that fades a
+// little by day, a cool minimum light in caves, and a gentle east/west face separation for readability. Light levels 0..1.
+// Russet: v, the unit direction from the camera where the caller has it (the Soft look's light through leaves).
 static float3 shadeLit2(half3 albedo, half3 n, half sky, half block, half shadow, bool thin, bool foliage, constant ShadeFrame &f,
-                        constant ShadeLook &L) {
+                        constant ShadeLook &L, float3 v = float3(0.0)) {
+	if (shadeSoft(L)) return shadeLitSoft(albedo, n, sky, block, shadow, thin, foliage, f, L, v);
 	if (!shadeFeature(L, SHADE_FEATURE_LIGHT_V2)) return shadeLit(albedo, n, sky, block, shadow, thin, foliage, f);
 	float3 Ld = f.lightDirWorld.xyz;
 	half nl = half(dot(float3(n), Ld));
@@ -78,7 +86,10 @@ static float3 shadeLit2(half3 albedo, half3 n, half sky, half block, half shadow
 		: (nl > half(0.0) ? (nl + half(0.08)) / half(1.08) : half(0.0));
 	half gate = f.flags.z != 0 ? smoothstep(half(0.3), half(0.8), sky) : sky * sky * sky * sky;
 	half3 sun = half3(f.sunColor.xyz);
-	half3 direct = sun * (ndl * shadow * gate);
+	// Russet: in the shadow of the leaves above, a leaf keeps a share of the sun, passed on through its neighbours (L.user2.w,
+	// user.leafGlow, 0 = as released): the canopy's sides read near black at noon, where vanilla's are a mid green
+	half lit = foliage ? mix(shadow, half(1.0), half(L.user2.w)) : shadow;
+	half3 direct = sun * (ndl * lit * gate);
 	float2 axis = shadeSkyAxis(f);
 	half towardSun = half(dot(float2(n.xz), axis)) * half(0.5) + half(0.5);
 	half3 side = mix(half3(f.ambientAway.xyz), half3(f.ambientToward.xyz), towardSun);
@@ -246,6 +257,7 @@ static float3 shadeHazeInscatter(float3 p, constant ShadeFrame &f, constant Shad
 
 static float3 shadeFogAir2(float3 radiance, float3 p, float vanillaFog, float chunkFade, texture2d<half> lut, sampler s,
                            constant ShadeFrame &f, constant ShadeLook &L, constant ShadeResources *R = nullptr) {
+	if (shadeSoft(L)) return shadeSoftFog(radiance, p, chunkFade, f, L); // Russet: the Soft look's
 	if (!shadeFeature(L, SHADE_FEATURE_HAZE)) return shadeFogAir(radiance, p, vanillaFog, lut, s, f);
 	float d = length(p);
 	float3 v = p / max(d, 1e-4);

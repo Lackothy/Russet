@@ -1,3 +1,4 @@
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -41,7 +42,7 @@ abstract class ShadeTaaGameRendererMixin {
 
 	@Inject(method = "render", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/RenderSystem;getDevice()Lcom/mojang/renderpearl/api/device/GpuDevice;", ordinal = 0))
 	private void mcopt$taaBeginWorld(CallbackInfo ci) {
-		if (!ShadeTaa.ON || !this.gameRenderState.shouldRenderLevel) return;
+		if (!ShadeTaa.ON || !mcopt.metal.shade.Shade.on() || !this.gameRenderState.shouldRenderLevel) return;
 		ShadeTaa taa = ShadeTaa.get();
 		if (taa == null) return;
 		this.mcopt$taaFull = this.mainRenderTarget;
@@ -63,7 +64,7 @@ abstract class ShadeTaaGameRendererMixin {
 			this.mainRenderTarget = this.mcopt$taaFull;
 			this.mcopt$taaFull = null;
 		}
-		if (ShadeTaa.ON && ShadeTaa.get() != null) ShadeTaa.get().endFrame();
+		if (ShadeTaa.ON && mcopt.metal.shade.Shade.on() && ShadeTaa.get() != null) ShadeTaa.get().endFrame();
 	}
 
 	@ModifyArg(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GlobalSettingsUniform;update(IIDJFILnet/minecraft/world/phys/Vec3;Z)V"), index = 0)

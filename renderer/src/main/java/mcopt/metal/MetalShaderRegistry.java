@@ -1,3 +1,4 @@
+// Modified for Russet: the registered code is used only while active (the shaders switched on or off while the game runs: setActive).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -58,7 +59,7 @@ public final class MetalShaderRegistry {
 
 	static int @Nullable [] @Nullable [] prewarmFormats(String pipelineName) {
 		var p = prewarm;
-		return p == null ? null : p.apply(pipelineName);
+		return p == null || !active ? null : p.apply(pipelineName);
 	}
 
 	public interface PrewarmRunner {
@@ -86,8 +87,14 @@ public final class MetalShaderRegistry {
 		VARIANTS.remove(pipelineName);
 	}
 
+	private static volatile boolean active = true;
+
+	public static void setActive(boolean on) {
+		active = on;
+	}
+
 	static @Nullable Variant get(String pipelineName) {
-		return VARIANTS.isEmpty() ? null : VARIANTS.get(pipelineName);
+		return !active || VARIANTS.isEmpty() ? null : VARIANTS.get(pipelineName);
 	}
 
 	public static String slotDefines(List<String> uniformNames) {

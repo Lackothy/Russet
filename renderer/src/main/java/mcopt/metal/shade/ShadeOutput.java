@@ -1,3 +1,4 @@
+// Modified for Russet: the window keeps its own resolution while the shaders are off (Shade.on), and follows a switch (switched).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -63,8 +64,12 @@ public final class ShadeOutput {
 
 	public static int[] framebuffer(int width, int height) {
 		realHeight = height;
-		if (taauMode()) return new int[] {width, height};
+		if (taauMode() || !Shade.on()) return new int[] {width, height};
 		return scaled(width, height, choice());
+	}
+
+	public static void switched() {
+		if (!taauMode() && choice() > 0) apply();
 	}
 
 	public static void apply() {

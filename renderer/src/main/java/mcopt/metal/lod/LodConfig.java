@@ -2,7 +2,7 @@
 package mcopt.metal.lod;
 
 public final class LodConfig {
-	public static final boolean LIVE = mcopt.metal.Switch.ON && !mcopt.metal.shade.Shade.ENABLED && !mcopt.metal.DhCompat.loaded();
+	public static final boolean LIVE = mcopt.metal.Switch.ON && !mcopt.metal.shade.Shade.AT_START && !mcopt.metal.DhCompat.loaded();
 	public static volatile boolean ENABLED = Boolean.getBoolean("mcopt.lod") || System.getProperty("mcopt.lod.radius") != null;
 	public static final boolean SMALL = Boolean.getBoolean("mcopt.lod.small");
 	public static volatile int RADIUS_CHUNKS = Integer.getInteger("mcopt.lod.radius", 512);

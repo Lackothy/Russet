@@ -1,4 +1,4 @@
-// Modified for Russet: smart leaves (OwnLeaves) choose where a leaf block's quads go; -Dmcopt.own.mesh.time.
+// Modified for Russet: smart leaves (OwnLeaves) choose where a leaf block's quads go; -Dmcopt.own.mesh.time; the shaders' fluid light only while they draw (Shade.on; switching them remeshes every section).
 package mcopt.metal.own;
 
 import com.mojang.blaze3d.vertex.BufferBuilder;
@@ -165,7 +165,7 @@ public final class OwnMesher {
 			: layer == ChunkSectionLayer.CUTOUT ? quads.fluid[1]
 			: startedLayers != null ? translucent(startedLayers, builders, translucent) : Discard.INSTANCE;
 		mcopt.metal.shade.terrain.ShadeFluidLight[] fluidLight = new mcopt.metal.shade.terrain.ShadeFluidLight[1];
-		if (mcopt.metal.shade.terrain.ShadeFluidLight.ON && startedLayers != null) fluidOutput = mcopt.metal.shade.terrain.ShadeFluidLight.wrap(fluidOutput, level, minPos, fluidLight);
+		if (mcopt.metal.shade.terrain.ShadeFluidLight.ON && mcopt.metal.shade.Shade.on() && startedLayers != null) fluidOutput = mcopt.metal.shade.terrain.ShadeFluidLight.wrap(fluidOutput, level, minPos, fluidLight);
 		OwnApi.Mesher api = OwnApi.mesher(ambientOcclusion, OwnLeaves.on(cutoutLeaves), blockColors, quads, () -> startedLayers != null ? translucent(startedLayers, builders, translucent) : Discard.INSTANCE);
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		int minX = minPos.getX(), minY = minPos.getY(), minZ = minPos.getZ();

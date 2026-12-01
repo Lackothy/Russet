@@ -1,4 +1,5 @@
-// Modified for Russet: water's color over its floor from LodColors.underWater, its below colour its lit floor; biome colours blended across borders (biomes, blend).
+// Modified for Russet: water's color over its floor from LodColors.underWater, its below colour its lit floor; biome colours blended across borders (biomes, blend); ice over water marked (frozen);
+// the End's floating islands: each column its top run's depth, or nothing (floating, floatCell).
 package mcopt.metal.lod;
 
 import java.util.Optional;
@@ -109,6 +110,7 @@ final class LodNoise {
 		return null;
 	}
 	final boolean slideTop;
+	final boolean floating;
 	final BiomeSource biomes;
 	final @Nullable MultiNoiseBiomeSource multi;
 	final int seaLevel, minY, maxY;
@@ -133,7 +135,8 @@ final class LodNoise {
 		float[] columns = new float[0];
 	}
 
-	private LodNoise(ServerLevel level, NoiseGeneratorSettings settings, RandomState random, DensityFunction terrain, boolean slideTop) {
+	private LodNoise(ServerLevel level, NoiseGeneratorSettings settings, RandomState random, DensityFunction terrain, boolean slideTop, boolean floating) {
+		this.floating = floating;
 		this.level = level;
 		this.settings = settings;
 		this.random = random;
@@ -172,6 +175,8 @@ final class LodNoise {
 	static @Nullable LodNoise of(ServerLevel level) {
 		if (!(level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator gen)) return null;
 		if (level.dimensionType().hasCeiling()) return null;
+		boolean floating = level.dimension() == net.minecraft.world.level.Level.END || gen.stable(NoiseGeneratorSettings.END);
+		if (floating && !LodConfig.MESH) return null;
 		NoiseGeneratorSettings settings = gen.generatorSettings().value();
 		RandomState random = level.getChunkSource().randomState();
 		DensityFunction terrain = settings.noiseRouter().finalDensity();
@@ -183,7 +188,7 @@ final class LodNoise {
 			slide = true;
 		}
 		System.out.println("mcopt-lod: terrain from " + (slide ? "overworld/sloped_cheese (+ top slide)" : "the router's final density") + " in " + level.dimension().identifier());
-		return new LodNoise(level, settings, random, terrain, slide);
+		return new LodNoise(level, settings, random, terrain, slide, floating);
 	}
 
 	BiomeResolver resolver() {
@@ -210,7 +215,7 @@ final class LodNoise {
 		Worker w = this.workers.get();
 		int c = t.cell(), x0 = t.minX(), z0 = t.minZ(), size = t.size;
 		int s = Math.max(c, 4), n = size * c / s, g = n + 1;
-		if (s == c && COARSE) {
+		if (s == c && COARSE && !this.floating) {
 			this.coarseSurface(t, w);
 			this.finish(t, w, t0);
 			return;
@@ -237,7 +242,9 @@ final class LodNoise {
 			}
 		}
 		short[] h = t.height;
-		if (s == c) {
+		if (s == c && this.floating) {
+			for (int z = 0; z < size; z++) for (int x = 0; x < size; x++) floatCell(t, z * size + x, d, (x + z * g) * ny, ny, y0);
+		} else if (s == c) {
 			for (int z = 0; z < size; z++) for (int x = 0; x < size; x++) h[z * size + x] = (short) surface(d, (x + z * g) * ny, ny, y0);
 		} else {
 			float[] col = new float[ny];
@@ -254,6 +261,10 @@ final class LodNoise {
 						float v0 = d[a00 + k] + (d[a10 + k] - d[a00 + k]) * fx;
 						float v1 = d[a01 + k] + (d[a11 + k] - d[a01 + k]) * fx;
 						col[k] = v0 + (v1 - v0) * fz;
+					}
+					if (this.floating) {
+						floatCell(t, z * size + x, col, 0, ny, y0);
+						continue;
 					}
 					int top = surface(col, 0, ny, y0);
 					if (exact && c == 1 && w.carvers.length > 0 && top > this.minY) {
@@ -279,6 +290,22 @@ final class LodNoise {
 			}
 		}
 		this.finish(t, w, t0);
+	}
+
+	private static void floatCell(LodTile t, int i, float[] d, int at, int ny, int y0) {
+		int k = ny - 1;
+		while (k >= 0 && d[at + k] <= 0) k--;
+		if (k < 0) {
+			t.height[i] = LodTile.EMPTY;
+			t.depth[i] = 0;
+			return;
+		}
+		int top = k == ny - 1 ? y0 + k * STEP_Y + 1 : (int) Math.floor(y0 + (k + d[at + k] / (d[at + k] - d[at + k + 1])) * STEP_Y) + 1;
+		int j = k;
+		while (j >= 0 && d[at + j] > 0) j--;
+		int bottom = j < 0 ? y0 : (int) Math.ceil(y0 + (j + d[at + j] / (d[at + j] - d[at + j + 1])) * STEP_Y);
+		t.height[i] = (short) top;
+		t.depth[i] = (byte) Math.clamp(top - bottom, 1, LodChunks.DEPTH_MAX);
 	}
 
 	private short waterOver(Aquifer aquifer, float[] col, int x, int top, int z, int y0) {
@@ -592,9 +619,14 @@ final class LodNoise {
 		for (int z = 0; z < size; z++) {
 			for (int x = 0; x < size; x++) {
 				int i = z * size + x;
+				if (h[i] == LodTile.EMPTY && this.floating) {
+					// Russet: the void
+					t.water[i] = LodTile.DRY;
+					continue;
+				}
 				int bx = x0 + x * c + c / 2, bz = z0 + z * c + c / 2;
 				int top = ground[i] - 1;
-				boolean wet = t.waterKnown ? t.water[i] != LodTile.DRY && t.water[i] > ground[i] : ground[i] < this.seaLevel;
+				boolean wet = !this.floating && (t.waterKnown ? t.water[i] != LodTile.DRY && t.water[i] > ground[i] : ground[i] < this.seaLevel);
 				int waterTop = t.waterKnown && wet ? t.water[i] : this.seaLevel;
 				int gx = ground[z * size + Math.min(x + 1, last)] - ground[z * size + Math.max(x - 1, 0)];
 				int gz = ground[Math.min(z + 1, last) * size + x] - ground[Math.max(z - 1, 0) * size + x];
@@ -626,6 +658,7 @@ final class LodNoise {
 					if (b.coldEnoughToSnow(pos, this.seaLevel)) {
 						topColor = LodColors.top(this.ice, b, bx, bz);
 						texTop = this.ice;
+						t.frozen[i] = true;
 					} else {
 						texTop = null;
 						t.below[i] = LodColors.floorLit(topColor, depth);

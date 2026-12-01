@@ -1,3 +1,6 @@
+// Modified for Russet: the player's water settings (colour, clarity, refraction, glint, foam) apply without HDR too (ShadeWaterIn.user);
+// water seen from above with no floor drawn under it shows far terrain's water there (told by its depth against the surface's),
+// or an average floor (shadeWaterAbove); the clarity divides the scattering too, not only the absorption.
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -71,6 +74,7 @@ static inline float shadeLinearW(float z, constant ShadeFrame &f) {
 }
 
 #define SHADE_WATER_SKY_W 1e6
+#define SHADE_WATER_GUESS_DEPTH 16.0 // Russet: blocks of water over a floor that isn't drawn (shadeWaterAbove)
 static inline float shadeWaterSceneW(depth2d<float> depth, uint2 px, constant ShadeFrame &f) {
 	float z = depth.read(px);
 	return z > 0.0 ? shadeLinearW(z, f) : SHADE_WATER_SKY_W;
@@ -691,6 +695,8 @@ struct ShadeWaterIn {
 	float exposure;
 	float prevExposure;
 	constant ShadeLook *look;
+	constant ShadeLook *user; // Russet: the player's water settings (ShadeLook vl, grade0.w, user1, user2) wherever ShadeLook is bound,
+	                          // HDR or not (they were read from `look`, so without HDR, as with far terrain, none applied)
 	constant ShadeResources *res;
 	float3 fog;
 	float4 detail;
@@ -885,6 +891,7 @@ static float3 shadeWaterAbove(ShadeWaterIn w, constant ShadeFrame &f, constant S
 		float graze = 1.0 - saturate(-v.y);
 		n = normalize(mix(n, float3(0.0, 1.0, 0.0), 0.8 * graze * graze * graze * graze));
 	}
+	if (f.flags.w == 34) return n * 0.05 / max(w.exposure, 1e-3);
 	float cosV = max(dot(-v, n), 0.02);
 	float fres = shadeWaterFresnel(cosV) * wp.tune.z;
 #ifdef SHADE_LEAN_ABOVE
@@ -913,7 +920,7 @@ static float3 shadeWaterAbove(ShadeWaterIn w, constant ShadeFrame &f, constant S
 #else
 	float2 shift = tilt.xy * (0.4 * min(max(dw0, 0.0), 6.0));
 #endif
-	if (w.look != nullptr) shift *= w.look->user1.w;
+	if (w.user != nullptr) shift *= w.user->user1.w;
 	float2 uvR = uv + float2(f.proj[0][0] * shift.x, f.proj[1][1] * shift.y) * (0.5 / max(wSurf, 0.5));
 	uvR = clamp(uvR, 0.5 / size, 1.0 - 0.5 / size);
 	float wR = shadeWaterSceneW(depth, uint2(uvR * size), f);
@@ -921,18 +928,40 @@ static float3 shadeWaterAbove(ShadeWaterIn w, constant ShadeFrame &f, constant S
 		uvR = uv;
 		wR = w0;
 	}
+	// Russet: a top face with no floor drawn under it. At the edge of its render distance the game leaves a chunk's lower
+	// sections out while it draws its water. Far terrain draws its own water's body there (its tops, at the surface:
+	// columns.metal meshUnder) behind everything, its depth x 1e-3: taken at its own depth it is what this water shows, through
+	// no more water. Where nothing is drawn at all, an average floor (a quarter of the light) at an average depth. As bottomless
+	// water it drew a band of deep water's colour along the edge, which shows with clear water. The fill is told by its depth
+	// against the surface's (reversed z: under a thousandth of it, which nothing real behind the water comes near short of the
+	// far plane), not by its distance read as is: with the projection's far plane, z x 1e-3 reads as about the far plane's
+	// distance, a floor hundreds of blocks down, and the band stayed (2026-12-01).
+	bool guessFloor = false;
+	float zR0 = depth.read(uint2(uvR * size));
+	if (top && (wR > 2e4 || zR0 < w.depth * 2e-3)) {
+		float zR = zR0;
+		float wFill = zR > 0.0 ? shadeLinearW(min(zR * 1e3, 1.0), f) : 0.0;
+		if (wFill > wSurf - 1.0) wR = max(wFill, wSurf);
+		else guessFloor = true;
+	}
 	bool hasFloor = wR < SHADE_WATER_SKY_W;
-	float lView = hasFloor ? max(wR - wSurf, 0.0) * dist / max(wSurf, 1e-3) : 1e4;
+	float lView = guessFloor ? SHADE_WATER_GUESS_DEPTH / max(-v.y, 0.05) : hasFloor ? max(wR - wSurf, 0.0) * dist / max(wSurf, 1e-3) : 1e4;
 	float dy = top ? lView * saturate(-v.y) : lView * 0.5;
 	float3 sigmaA = shadeWaterSigmaA(w.tint);
-	if (w.look != nullptr) {
-		float4 uw = w.look->vl;
+	float sigmaS = SHADE_WATER_SIGMA_S;
+	if (w.user != nullptr) {
+		float4 uw = w.user->vl;
 		if (uw.w > 0.0) sigmaA = mix(sigmaA, shadeWaterSigmaALin(uw.rgb), uw.w);
-		float clarity = w.look->grade0.w;
-		if (clarity > 0.0) sigmaA /= clarity;
+		float clarity = w.user->grade0.w;
+		if (clarity > 0.0) {
+			sigmaA /= clarity;
+			// Russet: clearer water scatters less as well (2026-12-01: at clarity 300 only the absorption fell, so the light the
+			// water scattered back up was absorbed less and the seabed was under a pale cyan haze, seen from high up)
+			sigmaS /= clarity;
+		}
 	}
-	float3 sigmaT = sigmaA + SHADE_WATER_SIGMA_S;
-	float3 bottom = shadeWaterSceneRadiance(scene.sample(shadeWaterLinear, uvR * size / tex).rgb, w.exposure);
+	float3 sigmaT = sigmaA + sigmaS;
+	float3 bottom = guessFloor ? w.lit * 0.25 : shadeWaterSceneRadiance(scene.sample(shadeWaterLinear, uvR * size / tex).rgb, w.exposure);
 #ifdef SHADE_CAUSTICS
 	if (top && wp.tune.w > 0.0 && dy > 0.05 && dy < 18.0) {
 		float sunL = f.lightDirWorld.w > 0.5 ? smoothstep(0.1, 0.8, float(w.shadow)) * saturate(f.lightDirWorld.y * 4.0) * smoothstep(0.55, 0.9, float(w.sky)) : 0.0;
@@ -948,11 +977,12 @@ static float3 shadeWaterAbove(ShadeWaterIn w, constant ShadeFrame &f, constant S
 #endif
 	float3 tBottom = exp(-sigmaT * (lView + dy));
 	float3 tView = exp(-sigmaT * min(lView, 512.0));
-	float3 inScatter = w.lit * exp(-sigmaT * 2.0) * (SHADE_WATER_SIGMA_S / sigmaT) * 0.8;
+	float3 inScatter = w.lit * exp(-sigmaT * 2.0) * (sigmaS / sigmaT) * 0.8;
 	float3 body = bottom * tBottom + inScatter * (1.0 - tView);
 #ifdef SHADE_WATER_DETAIL
 	body *= 1.0 + 0.13 * clamp(pattern, -1.5, 2.5) + 0.35 * smoothstep(0.9, 2.0, pattern);
 #endif
+	if (f.flags.w == 35) return body;
 
 	float open = float(shadeSkyCurve(w.sky));
 	float3 r = reflect(v, n);
@@ -968,6 +998,7 @@ static float3 shadeWaterAbove(ShadeWaterIn w, constant ShadeFrame &f, constant S
 		float3 env = w.lit * (0.5 * sk / max(shadeLuma(f.ambientSky.rgb), 1e-6));
 		refl = mix(refl, env, float(w.cave.z));
 	}
+	if (f.flags.w == 36) return mix(body, refl, fres);
 	float hitWeight = 0.0;
 #ifdef SHADE_SSR
 #ifdef SHADE_LEAN_ABOVE
@@ -992,7 +1023,7 @@ static float3 shadeWaterAbove(ShadeWaterIn w, constant ShadeFrame &f, constant S
 	float soft = smoothstep(0.15, 0.85, float(w.shadow));
 	float3 glint = f.sunColor.rgb * min(spec, 60.0) * soft * open * (1.0 - hitWeight);
 
-	float3 color = mix(body, refl, fres) + glint * (wp.tune.z * (w.look != nullptr ? w.look->user2.x : 1.0));
+	float3 color = mix(body, refl, fres) + glint * (wp.tune.z * (w.user != nullptr ? w.user->user2.x : 1.0));
 	if (f.flags.w == 5) return float3(hitWeight, fres, 0.0) / max(w.exposure, 1e-3);
 	if (f.flags.w == 6) return float3(saturate(lView / 16.0), saturate(dy / 8.0), hasFloor ? 0.0 : 1.0) / max(w.exposure, 1e-3);
 
@@ -1012,7 +1043,7 @@ static float3 shadeWaterAbove(ShadeWaterIn w, constant ShadeFrame &f, constant S
 			float3 fn = cross(fx - f0, fz - f0);
 			float upness = abs(fn.y) / max(length(fn), 1e-6);
 			foam *= smoothstep(0.55, 0.85, upness) * (1.0 - smoothstep(16.0, 28.0, dist));
-			color = mix(color, w.lit * 0.5, foam * (w.look != nullptr ? 0.3 * w.look->user1.z : 0.3));
+			color = mix(color, w.lit * 0.5, foam * (w.user != nullptr ? 0.3 * w.user->user1.z : 0.3));
 		}
 	}
 #endif

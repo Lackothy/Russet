@@ -1,3 +1,4 @@
+// Modified for Russet: rereadMathMode, for the shaders' settings read again while the game runs.
 package mcopt.metal;
 
 import com.mojang.renderpearl.api.GpuFormat;
@@ -240,6 +241,11 @@ public final class MetalBridge {
 
 	public static void release(long handle) {
 		Native.release(handle);
+	}
+
+	/** Russet: the shader math setting again (Shade.reread), for what compiles from now on. */
+	public static void rereadMathMode() {
+		MetalDevice.rereadMathMode();
 	}
 
 	public static long pipelineVariant(Object backendPipeline, int[] colorFormats, boolean depth, boolean pulled) {

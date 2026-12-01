@@ -1,3 +1,4 @@
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -22,7 +23,7 @@ abstract class ShadeOitMixin {
 
 	@Inject(method = "useImprovedTransparency", at = @At("HEAD"), cancellable = true)
 	private void mcopt$noOit(CallbackInfoReturnable<Boolean> cir) {
-		if ("false".equals(System.getProperty("mcopt.shade.oitOff"))) return;
+		if (!mcopt.metal.shade.Shade.on() || "false".equals(System.getProperty("mcopt.shade.oitOff"))) return;
 		if (!mcopt$logged && net.minecraft.client.Minecraft.getInstance().options.improvedTransparency().get()) {
 			mcopt$logged = true;
 			System.out.println("[mcopt] shade: Improved Transparency is on in the video settings: kept off while the shaders run (they draw water, glass and rain"

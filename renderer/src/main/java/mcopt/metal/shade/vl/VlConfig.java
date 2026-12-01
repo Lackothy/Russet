@@ -1,3 +1,4 @@
+// Modified for Russet: follows Shade.INSTALLED (the shaders loaded, as they can be switched while the game runs) where it read Shade.ENABLED.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -19,7 +20,7 @@ import mcopt.metal.shade.Live;
 import mcopt.metal.shade.Shade;
 
 public final class VlConfig {
-	public static final boolean ENABLED = Shade.ENABLED && Boolean.parseBoolean(System.getProperty("mcopt.shade.vl", "true"));
+	public static final boolean ENABLED = Shade.INSTALLED && Boolean.parseBoolean(System.getProperty("mcopt.shade.vl", "true"));
 	public static final String PRESET = Shade.PRESET;
 	private static final int TIER = Shade.TIER;
 	public static final float SCALE = clamp(floatProperty("mcopt.shade.vl.scale", new float[] {0.25f, 0.33f, 0.5f, 0.5f}[TIER]), 0.125f, 1f);

@@ -1,6 +1,7 @@
-// Modified for Russet: FORMAT 13, so tiles cached with water's old colors, unblended biome colours or water's old below colour (now its lit
-// floor) are made again; verify compares water's colour; the world's saved chunks are written into tiles as they arrive (LodSaved); real
-// and saved chunks' block light goes into the crown words (LodClip.glowBits).
+// Modified for Russet: FORMAT 14, so tiles cached with water's old colors, unblended biome colours, water's old below colour (now its lit
+// floor) or no water depth (LodClip.waterDepthBits) are made again; verify compares water's colour; the world's saved chunks are written into tiles as they arrive (LodSaved); real
+// and saved chunks' block light goes into the crown words (LodClip.glowBits); the End's floating columns (pack's depth bits and
+// LodClip.EMPTY_WORD, no trees there).
 package mcopt.metal.lod;
 
 import java.io.BufferedInputStream;
@@ -27,7 +28,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import org.joml.FrustumIntersection;
 
 final class LodField {
-	static final int FORMAT = 13;
+	static final int FORMAT = 14;
 	final LodNoise noise;
 	final LodClip clip;
 	final @org.jspecify.annotations.Nullable LodForest forest;
@@ -150,8 +151,8 @@ final class LodField {
 		if (!fromDisk) {
 			LodTile t = new LodTile(level, tx, tz);
 			LodForest forest = this.forest;
-			boolean exact = level < Math.min(2, LodConfig.TREE_LEVELS) && forest != null && forest.available();
-			t.impostorTrees = !exact;
+			boolean exact = level < Math.min(2, LodConfig.TREE_LEVELS) && forest != null && forest.available() && !this.noise.floating;
+			t.impostorTrees = !exact && !this.noise.floating;
 			this.noise.generate(t);
 			if (exact) {
 				if (level == 0) forest.offer(t);
@@ -192,6 +193,14 @@ final class LodField {
 				pl[i] = 0;
 				pl[LodTile.CELLS + i] = 0;
 			}
+			if (t.height[i] == LodTile.EMPTY) {
+				// Russet: the End's void
+				g[i] = LodClip.EMPTY_WORD;
+				c[i] = 0;
+				if (cr != null) cr[i] = 0;
+				if (rn != null) rn[i] = 0;
+				continue;
+			}
 			boolean wet = t.water[i] != LodTile.DRY && t.water[i] > t.height[i];
 			int surface = wet ? t.water[i] : t.height[i];
 			if (cr != null && t.canopyHi[i] >= t.canopyLo[i] && !t.standing[i] && t.canopyHi[i] + 1 > surface) {
@@ -201,7 +210,8 @@ final class LodField {
 				if (rn != null) rn[i] = t.crownRuns[i];
 				continue;
 			}
-			g[i] = LodClip.geomWord(surface, wet) | (t.fringe[i] && !wet && t.level == 0 ? LodClip.GEOM_FRINGE : 0);
+			g[i] = LodClip.geomWord(surface, wet) | (wet && !t.frozen[i] ? LodClip.waterDepthBits(t.water[i] - t.height[i]) : 0)
+				| (t.fringe[i] && !wet && t.level == 0 ? LodClip.GEOM_FRINGE : 0) | LodClip.depthBits(t.depth[i]);
 			c[i] = LodClip.colorWord(t.top[i], t.side[i]);
 			BlockState plant = t.plantLower[i];
 			if (pl != null && plant != null && !wet && t.level == 0) {
@@ -329,7 +339,7 @@ final class LodField {
 
 	void chunk(net.minecraft.world.level.chunk.LevelChunk chunk) {
 		long t0 = System.nanoTime();
-		LodChunks.Snapshot snap = LodChunks.snapshot(chunk);
+		LodChunks.Snapshot snap = LodChunks.snapshot(chunk, this.noise.floating);
 		this.snapNanos += System.nanoTime() - t0;
 		this.snapshots++;
 		this.jobs.add(new Job(-2, this.seq.incrementAndGet(), 0, () -> {
@@ -394,6 +404,7 @@ final class LodField {
 					int k = (cz * cell - bz) * 16 + (cx * cell - bx);
 					boolean wet = s.water()[k] != LodTile.DRY && s.water()[k] > s.height()[k];
 					int clear = (s.clear()[k] ? LodClip.GEOM_CLEAR : 0) | LodClip.depthBits(s.depth()[k]);
+					int water = wet ? LodClip.waterDepthBits(s.water()[k] - s.height()[k]) : 0;
 					int surface = wet ? s.water()[k] : s.height()[k];
 					if (s.crownLo()[k] > surface) {
 						this.clip.putCell(level, cx, cz, LodClip.crownGeomWord(s.crownHi()[k], s.crownHi()[k] - s.crownLo()[k], false) | clear,
@@ -401,12 +412,12 @@ final class LodField {
 							s.runs()[k], 0, 0);
 					} else if (level == 0) {
 						int pa = s.plantA()[k];
-						this.clip.putCell(level, cx, cz, LodClip.geomWord(Math.max(surface, s.crownHi()[k]), wet) | clear | (s.fringe()[k] && !wet ? LodClip.GEOM_FRINGE : 0)
+						this.clip.putCell(level, cx, cz, LodClip.geomWord(Math.max(surface, s.crownHi()[k]), wet) | clear | water | (s.fringe()[k] && !wet ? LodClip.GEOM_FRINGE : 0)
 							| ((pa & 1023) != 0 && !wet ? LodClip.plantBits((pa >> 20 & 3) + 1) : 0),
 							LodClip.colorWord(s.top()[k], s.side()[k]), LodClip.belowWord(s.below()[k]) | LodClip.glowBits(s.glow()[k]), s.tex()[k], 0, pa,
 							s.plantB()[k]);
 					} else {
-						this.clip.putCell(level, cx, cz, LodClip.geomWord(Math.max(surface, s.crownHi()[k]), wet) | clear,
+						this.clip.putCell(level, cx, cz, LodClip.geomWord(Math.max(surface, s.crownHi()[k]), wet) | clear | water,
 							LodClip.colorWord(s.top()[k], LodColors.mix(s.side()[k], s.below()[k], 0.6F)), LodClip.glowBits(s.glow()[k]), 0, 0, 0, 0);
 					}
 				}
@@ -430,6 +441,7 @@ final class LodField {
 				int i = (bz + (k >> 4) - z0) * LodTile.SIZE + (bx + (k & 15) - x0);
 				boolean wet = s.water()[k] != LodTile.DRY && s.water()[k] > s.height()[k];
 				int clear = (s.clear()[k] ? LodClip.GEOM_CLEAR : 0) | LodClip.depthBits(s.depth()[k]);
+				int water = wet ? LodClip.waterDepthBits(s.water()[k] - s.height()[k]) : 0;
 				int surface = wet ? s.water()[k] : s.height()[k];
 				int gw, cw, crw, runs = 0, pa = 0, pb = 0;
 				if (s.crownLo()[k] > surface) {
@@ -440,13 +452,13 @@ final class LodField {
 				} else {
 					pa = s.plantA()[k];
 					pb = s.plantB()[k];
-					gw = LodClip.geomWord(Math.max(surface, s.crownHi()[k]), wet) | clear | (s.fringe()[k] && !wet ? LodClip.GEOM_FRINGE : 0)
+					gw = LodClip.geomWord(Math.max(surface, s.crownHi()[k]), wet) | clear | water | (s.fringe()[k] && !wet ? LodClip.GEOM_FRINGE : 0)
 						| ((pa & 1023) != 0 && !wet ? LodClip.plantBits((pa >> 20 & 3) + 1) : 0);
 					cw = LodClip.colorWord(s.top()[k], s.side()[k]);
 					crw = LodClip.belowWord(s.below()[k]) | LodClip.glowBits(s.glow()[k]);
 				}
 				if (pl == null) gw &= ~LodClip.GEOM_PLANT_BITS;
-				if (cr == null) gw &= ~LodClip.GEOM_CROWN_BITS;
+				if (cr == null) gw = LodClip.withoutCrown(gw);
 				g[i] = gw;
 				c[i] = cw;
 				if (cr != null) cr[i] = crw;

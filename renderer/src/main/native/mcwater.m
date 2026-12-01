@@ -1,3 +1,5 @@
+// Modified for Russet: the per-encoder GPU profile (-Dmcopt.metal.trace) times and names the water's scene copy; the baked waves'
+// texture is made again at a new size (the preset changed while the game runs).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -137,15 +139,17 @@ int mc_water_capture(Enc *enc, WaterState *s) {
 			rp.colorAttachments[0].texture = s->hz;
 			rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
 			rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+			int prof = mc_profile_rp(enc, rp);
 			id<MTLRenderCommandEncoder> r = [cb renderCommandEncoderWithDescriptor:rp];
 			r.label = @"mcopt shade water: coarse depth";
+			if (prof) mc_profile_note(enc, r, 'S', "");
 			if (!whole) [r setViewport:(MTLViewport) {0, 0, (double) ((cw + 1) / 2), (double) ((ch + 1) / 2), 0, 1}];
 			[r setRenderPipelineState:s->hzPso];
 			[r setFragmentTexture:depth atIndex:0];
 			[r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 			[r endEncoding];
 		}
-		id<MTLBlitCommandEncoder> b = [cb blitCommandEncoder];
+		id<MTLBlitCommandEncoder> b = [mc_profiled_blit(enc, cb) autorelease];  // Russet: timed when profiled
 		b.label = @"mcopt shade water: scene copy";
 		if (whole) {
 			[b copyFromTexture:color toTexture:s->color];
@@ -185,6 +189,10 @@ static id<MTLTexture> wavesTexture(Ctx *ctx, int size, NSString *label) {
 }
 
 id<MTLTexture> mc_water_waves(Ctx *ctx, WaterState *s, int size) {
+	if (s->waves && (int) s->waves.width != (size < 64 ? 64 : size)) {
+		[s->waves release];
+		s->waves = nil;
+	}
 	if (!s->waves) s->waves = wavesTexture(ctx, size, @"mcopt shade water: baked waves");
 	return s->waves;
 }

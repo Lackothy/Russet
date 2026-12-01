@@ -3,6 +3,8 @@ package com.lackothy.russet.video;
 import com.lackothy.Russet;
 import mcopt.metal.Switch;
 import mcopt.metal.lod.LodConfig;
+import mcopt.metal.shade.Shade;
+import mcopt.metal.shade.ShadeConfig;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
@@ -200,6 +202,10 @@ public final class RendererSettings {
         readSize = -2;
     }
 
+    public static boolean farTerrainLive() {
+        return LodConfig.LIVE && !(Shade.on() && ShadeConfig.HDR);
+    }
+
     public static void applyFarTerrain() {
         String reach = get(FAR_TERRAIN_REACH);
         int chunks = DEFAULT_REACH;
@@ -210,7 +216,9 @@ public final class RendererSettings {
             }
         }
         boolean was = LodConfig.ENABLED;
-        LodConfig.set(flag(FAR_TERRAIN, false) || reach != null, chunks, flag(FAR_TERRAIN_TREES, true));
+        if (farTerrainLive()) {
+            LodConfig.set(flag(FAR_TERRAIN, false) || reach != null, chunks, flag(FAR_TERRAIN_TREES, true));
+        }
         LodConfig.setQuality(qualityDistance(), flag(FAR_GLOW, false));
         if (LodConfig.ENABLED != was && Minecraft.getInstance().level != null) {
             Minecraft.getInstance().levelExtractor.allChanged();

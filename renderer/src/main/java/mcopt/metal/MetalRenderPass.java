@@ -1,3 +1,4 @@
+// Modified for Russet: the shaders' bindings, water copy and clouds only while they draw (ShadeBindings.on, Shade.on).
 package mcopt.metal;
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
@@ -87,7 +88,7 @@ final class MetalRenderPass implements RenderPassBackend {
 		if (terrain) this.encoder.terrain.terrainPixels = (long) this.areaWidth * this.areaHeight;
 		this.flushTerrain(record);
 		if (this.encoder.tracing()) this.encoder.trace("  pipeline", p.name, "after draws:", this.draws, "triangles:", this.indices / 3);
-		if (mcopt.metal.shade.water.ShadeWater.ON && this.hasDepth && !this.waterCaptured && mcopt.metal.shade.water.ShadeWater.translucentTerrain(p.name)) {
+		if (mcopt.metal.shade.water.ShadeWater.ON && mcopt.metal.shade.Shade.on() && this.hasDepth && !this.waterCaptured && mcopt.metal.shade.water.ShadeWater.translucentTerrain(p.name)) {
 			this.waterCaptured = true;
 			if (mcopt.metal.shade.water.ShadeWater.capture(this.encoder.ctx, this.enc)) this.restoreAfterSplit();
 		}
@@ -99,7 +100,7 @@ final class MetalRenderPass implements RenderPassBackend {
 	}
 
 	void reapplyPipeline() {
-		if (mcopt.metal.shade.ShadeBindings.ON) mcopt.metal.shade.ShadeBindings.bind(this.encoder.ctx, this.enc);
+		if (mcopt.metal.shade.ShadeBindings.on()) mcopt.metal.shade.ShadeBindings.bind(this.encoder.ctx, this.enc);
 		MetalPipeline p = this.pipeline;
 		if (p == null) return;
 		if (this.delegate != null) {
@@ -153,7 +154,7 @@ final class MetalRenderPass implements RenderPassBackend {
 	}
 
 	void captureWater() {
-		if (!mcopt.metal.shade.water.ShadeWater.ON || !this.hasDepth || this.waterCaptured || this.delegate != null) return;
+		if (!mcopt.metal.shade.water.ShadeWater.ON || !mcopt.metal.shade.Shade.on() || !this.hasDepth || this.waterCaptured || this.delegate != null) return;
 		this.waterCaptured = true;
 		if (mcopt.metal.shade.water.ShadeWater.capture(this.encoder.ctx, this.enc)) this.restoreAfterSplit();
 	}
@@ -300,7 +301,7 @@ final class MetalRenderPass implements RenderPassBackend {
 		this.indices += (long) indexCount * instanceCount;
 		String name = Objects.requireNonNull(this.pipeline).name;
 		boolean clouds = name.equals("minecraft:pipeline/clouds") || name.equals("minecraft:pipeline/flat_clouds");
-		if (clouds && mcopt.metal.shade.clouds.ShadeClouds.ON && mcopt.metal.shade.clouds.ShadeClouds.replacesVanilla()) return;
+		if (clouds && mcopt.metal.shade.clouds.ShadeClouds.ON && mcopt.metal.shade.Shade.on() && mcopt.metal.shade.clouds.ShadeClouds.replacesVanilla()) return;
 		if (this.encoder.terrain.split && clouds && instanceCount == 1 && firstIndex == 0 && vertexOffset == 0 && this.drawClouds(indexCount / 6)) return;
 		if (indexCount <= 0 || instanceCount <= 0) return;
 		Native.drawIndexed(this.enc, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);

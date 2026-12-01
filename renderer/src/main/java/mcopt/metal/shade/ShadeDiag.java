@@ -1,3 +1,4 @@
+// Modified for Russet: the GPU's and the render thread's time a frame in the line (gpuFrame), to tell which one holds the frame rate.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -33,9 +34,25 @@ public final class ShadeDiag {
 	private static boolean linked;
 	private static long start, last;
 	private static int frames, hitches, lastThermal = -1;
-	private static long worst, gcStart, gcCountStart;
+	private static long worst, gcStart, gcCountStart, cpuStart;
+	private static double gpuSeconds, gpuTotal;
+	private static int gpuFrames, gpuTotalFrames, framesTotal, hitchesTotal;
 
 	private ShadeDiag() {
+	}
+
+	/** Russet: each finished frame's command buffer, its start and end on the GPU in seconds (MetalEncoder.retire, render thread). */
+	public static void gpuFrame(double gpuStart, double gpuEnd) {
+		if (!ON || !(gpuEnd > gpuStart)) return;
+		gpuTotal += gpuEnd - gpuStart;
+		gpuTotalFrames++;
+		if (start == 0) return;
+		gpuSeconds += gpuEnd - gpuStart;
+		gpuFrames++;
+	}
+
+	public static double[] totals() {
+		return new double[] {gpuTotal, gpuTotalFrames, framesTotal, hitchesTotal};
 	}
 
 	public static void frame() {
@@ -46,12 +63,19 @@ public final class ShadeDiag {
 			long[] gc = gc();
 			gcStart = gc[0];
 			gcCountStart = gc[1];
+			cpuStart = cpu();
+			gpuSeconds = 0;
+			gpuFrames = 0;
 			return;
 		}
 		long ft = now - last;
 		last = now;
 		frames++;
-		if (ft > HITCH) hitches++;
+		framesTotal++;
+		if (ft > HITCH) {
+			hitches++;
+			hitchesTotal++;
+		}
 		worst = Math.max(worst, ft);
 		int th = thermal();
 		if (th != lastThermal) {
@@ -60,15 +84,28 @@ public final class ShadeDiag {
 		}
 		if (now - start < PERIOD) return;
 		long[] gc = gc();
+		long cpu = cpu();
 		var taa = mcopt.metal.shade.taa.ShadeTaa.current();
-		System.out.println(String.format(Locale.ROOT, "[mcopt] shade: diag %.0f s: %.1f fps, %d hitches > 50 ms (longest %.0f ms), GC %d ms in %d, thermal %s, render scale %s, GPU memory %s",
-			(now - start) * 1e-9, frames / ((now - start) * 1e-9), hitches, worst * 1e-6, gc[0] - gcStart, gc[1] - gcCountStart, name(th),
-			taa != null ? String.format(Locale.ROOT, "%.2f", taa.scale()) : "-", gpuMemory()));
+		System.out.println(String.format(Locale.ROOT, "[mcopt] shade: diag %.0f s: %.1f fps (GPU %s, render thread %s a frame), %d hitches > 50 ms (longest %.0f ms), GC %d ms in %d, thermal %s, render scale %s, GPU memory %s",
+			(now - start) * 1e-9, frames / ((now - start) * 1e-9), gpuFrames > 0 ? String.format(Locale.ROOT, "%.1f ms", gpuSeconds * 1e3 / gpuFrames) : "-",
+			cpu >= 0 && cpuStart >= 0 ? String.format(Locale.ROOT, "%.1f ms", (cpu - cpuStart) * 1e-6 / frames) : "-", hitches, worst * 1e-6,
+			gc[0] - gcStart, gc[1] - gcCountStart, name(th), taa != null ? String.format(Locale.ROOT, "%.2f", taa.scale()) : "-", gpuMemory()));
 		start = now;
 		frames = hitches = 0;
 		worst = 0;
 		gcStart = gc[0];
 		gcCountStart = gc[1];
+		cpuStart = cpu;
+		gpuSeconds = 0;
+		gpuFrames = 0;
+	}
+
+	private static long cpu() {
+		try {
+			return ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
+		} catch (UnsupportedOperationException e) {
+			return -1;
+		}
 	}
 
 	private static String gpuMemory() {

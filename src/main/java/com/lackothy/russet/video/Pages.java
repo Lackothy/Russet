@@ -14,10 +14,10 @@ import com.lackothy.russet.loading.Rehearsal;
 import com.lackothy.russet.pack.RussetPack;
 import com.lackothy.russet.video.RendererSettings.Api;
 import com.mojang.blaze3d.systems.RenderSystem;
+import mcopt.metal.DhCompat;
 import mcopt.metal.Switch;
-import mcopt.metal.lod.LodConfig;
 import mcopt.metal.shade.Shade;
-import mcopt.metal.shade.ShadeSettingsScreen;
+import mcopt.metal.shade.ShadeLive;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.AttackIndicatorStatus;
@@ -74,7 +74,7 @@ public final class Pages {
         groups.add(new Group("Russet", version(Russet.MOD_ID), texture("item/apple"), RUSSET,
             List.of(loading(), packs(), fixes())));
         if (RendererSettings.present()) {
-            List<Page> metal = new ArrayList<>(List.of(renderer(), new Page("Shaders", List.of(shaders())), terrain(o), farTerrainPage()));
+            List<Page> metal = new ArrayList<>(List.of(renderer(), shadersPage(), terrain(o), farTerrainPage()));
             Set<String> shown = new HashSet<>();
             Stream.concat(groups.stream().flatMap(group -> group.pages().stream()), metal.stream())
                 .flatMap(page -> page.sections().stream()).flatMap(section -> section.rows().stream())
@@ -369,24 +369,31 @@ public final class Pages {
                 .toList())));
     }
 
-    private static Section shaders() {
-        List<Row> rows = new ArrayList<>(List.of(
-            new Row.Switch(Component.literal("Shaders"), restart("Real shadows, god rays, volumetric clouds, reflective "
-                + "water and richer light, drawn in Metal, with no shader pack. They run hotter and lower the frame rate."),
-                RendererSettings.SHADERS, () -> RendererSettings.flag(RendererSettings.SHADERS, false),
-                on -> RendererSettings.set(RendererSettings.SHADERS, on ? "true" : null), false, values -> true),
-            new Row.Pick<>(Component.literal("Shader quality"), restart("Performance draws the world at a lower resolution "
-                + "with simpler effects to hold the frame rate. Ultra draws it at full resolution with everything."),
-                RendererSettings.SHADER_PRESET, RendererSettings.SHADER_PRESETS, p -> p.substring(0, 1).toUpperCase(Locale.ROOT) + p.substring(1),
-                () -> RendererSettings.shaderPreset(RendererSettings.get(RendererSettings.SHADER_PRESET)),
-                p -> RendererSettings.set(RendererSettings.SHADER_PRESET, RendererSettings.DEFAULT_SHADER_PRESET.equals(p) ? null : p),
-                RendererSettings.DEFAULT_SHADER_PRESET, Pages::shadersOn)));
-        if (Shade.ENABLED) {
-            rows.add(new Row.Action(Component.literal("More shader settings"),
-                Component.literal("The look and each effect. Most changes show at once."), Component.literal("Open"),
-                () -> Minecraft.getInstance().gui.setScreen(new ShadeSettingsScreen(Minecraft.getInstance().gui.screen()))));
+    private static Page shadersPage() {
+        List<Section> sections = new ArrayList<>(List.of(shaders()));
+        if (Shade.INSTALLED) {
+            sections.addAll(ShaderRows.sections(Pages::shadersOn));
         }
-        return new Section("Shaders", rows);
+        return new Page("Shaders", sections);
+    }
+
+    private static Section shaders() {
+        String about = "Real shadows, volumetric clouds, reflective water and soft light, drawn in Metal, with no "
+            + "shader pack. They run hotter and lower the frame rate.";
+        List<Row> rows = new ArrayList<>(List.of(
+            new Row.Switch(Component.literal("Russet Shaders"), ShadeLive.canSwitch(true)
+                    ? Component.literal(about + "\n\nSwitching them reloads the game's resources, as changing resource packs does.")
+                    : restart(about + (!Shade.INSTALLED ? "" : DhCompat.loaded() ? " Beside Distant Horizons, switching them waits for the next start."
+                        : " With far terrain turned on since Minecraft started, they wait for the next start.")),
+                RendererSettings.SHADERS, () -> RendererSettings.flag(RendererSettings.SHADERS, false),
+                on -> {
+                    RendererSettings.set(RendererSettings.SHADERS, on ? "true" : null);
+                    ShaderRows.switchTo(on);
+                }, false, values -> true)));
+        if (Shade.INSTALLED) {
+            rows.add(ShaderRows.preset(Pages::shadersOn));
+        }
+        return new Section("Russet Shaders", rows);
     }
 
     private static boolean shadersOn(Values values) {
@@ -409,9 +416,9 @@ public final class Pages {
                     Component.literal("How much of the screen's resolution the world is drawn at. Below 100%, the "
                         + "graphics chip draws fewer pixels and Apple's MetalFX scales the world up to fill the screen; "
                         + "the HUD and menus stay sharp. Lower runs faster and cooler, and looks softer. Only with Metal. "
-                        + "With Shaders on, they use their own: Resolution in the pause menu."),
+                        + "With Russet Shaders on, they use their own: Resolution in the pause menu."),
                     VideoOptions.RENDER_SCALE, Arrays.asList(VideoOptions.Scale.values()), s -> s.label,
-                    values -> Switch.ON && !Shade.ENABLED))),
+                    values -> Switch.ON && !Shade.on()))),
             new Section("Performance", List.of(
                 McoptFlags.toggle("Thread priorities", "Minecraft's drawing thread goes ahead of everything else on the "
                     + "processor, and the world's thread ahead of the rest, so frames come more evenly. Measured smoother on Macs.",
@@ -569,19 +576,19 @@ public final class Pages {
     }
 
     private static List<Row> farTerrainRows(List<Row> rows) {
-        if (LodConfig.LIVE) {
+        if (RendererSettings.farTerrainLive()) {
             return rows;
         }
         List<Row> noted = new ArrayList<>();
-        noted.add(new Row.Note(Component.literal(Shade.ENABLED
-            ? "With Shaders on, these take effect the next time Minecraft starts."
+        noted.add(new Row.Note(Component.literal(Shade.AT_START || Shade.on()
+            ? "With Russet Shaders on, these take effect the next time Minecraft starts."
             : "These take effect the next time Minecraft starts.")));
         noted.addAll(rows);
         return noted;
     }
 
     private static Component farRestart(String description) {
-        return LodConfig.LIVE ? Component.literal(description) : restart(description);
+        return RendererSettings.farTerrainLive() ? Component.literal(description) : restart(description);
     }
 
     private static int reach(List<Integer> reaches) {

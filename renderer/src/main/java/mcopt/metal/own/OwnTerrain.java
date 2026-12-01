@@ -1,4 +1,4 @@
-// Modified for Russet: see-through sections tested against the depth pyramid (TOCC), behind VideoOptions.HIDDEN_SEE_THROUGH.
+// Modified for Russet: see-through sections tested against the depth pyramid (TOCC), behind VideoOptions.HIDDEN_SEE_THROUGH; the library with or without the shaders switched while the game runs (shading); the shaded pipelines made again for settings read again (restage).
 package mcopt.metal.own;
 
 import com.lackothy.russet.video.VideoOptions;
@@ -122,6 +122,9 @@ public final class OwnTerrain {
 
 	private final Object encoder;
 	private final long ctx, enc, own;
+	private boolean shaded;
+	private final long[] libraries = new long[2];
+	private final java.util.concurrent.CompletableFuture<?>[] preparing = new java.util.concurrent.CompletableFuture<?>[2];
 
 	private final ReentrantReadWriteLock arenaLock = new ReentrantReadWriteLock();
 	private volatile long arenaBuffer, arenaAddress;
@@ -290,8 +293,10 @@ public final class OwnTerrain {
 		this.encoder = encoder;
 		this.ctx = MetalBridge.ctx(encoder);
 		this.enc = MetalBridge.enc(encoder);
-		this.own = OwnNative.create(this.ctx, (OwnPosTable.ON ? "#define OWN_EXACT_POS 1\n" : "") + (OwnQrec.ON ? "#define OWN_QREC 1\n" : "") + (VCOUNT ? "#define OWN_VCOUNT 1\n" : "") + (TFLAT ? "#define OWN_TFLAT 1\n" : "") + (TPROBE > 0 ? "#define OWN_TPROBE " + TPROBE + "\n" : "") + (OwnFrag.EXACT_SHIFT != 2 ? "#define A1_SH " + OwnFrag.EXACT_SHIFT + "\n" : "") + (mcopt.metal.shade.terrain.ShadeTerrain.ON ? mcopt.metal.shade.terrain.ShadeTerrain.prefix() : "") + resource("/mcopt/own/terrain.metal"), COMPACT, FAT, CPU_CLIP);
-		if (mcopt.metal.shade.terrain.ShadeTerrain.ON) mcopt.metal.shade.terrain.ShadeTerrain.created(this.own);
+		this.shaded = mcopt.metal.shade.Shade.on();
+		this.own = OwnNative.create(this.ctx, librarySource(this.shaded), COMPACT, FAT, CPU_CLIP);
+		this.libraries[this.shaded ? 1 : 0] = OwnNative.library(this.own);
+		if (this.shaded) mcopt.metal.shade.terrain.ShadeTerrain.created(this.own);
 		applyNativeFlags();
 		OwnNative.setGpuTime(Boolean.getBoolean("mcopt.own.gputime"));
 		int quads = OwnArenaSizing.LOGICAL_INITIAL_UNITS;
@@ -358,6 +363,45 @@ public final class OwnTerrain {
 		return instance;
 	}
 
+	private static String librarySource(boolean shaded) {
+		return (OwnPosTable.ON ? "#define OWN_EXACT_POS 1\n" : "") + (OwnQrec.ON ? "#define OWN_QREC 1\n" : "") + (VCOUNT ? "#define OWN_VCOUNT 1\n" : "") + (TFLAT ? "#define OWN_TFLAT 1\n" : "") + (TPROBE > 0 ? "#define OWN_TPROBE " + TPROBE + "\n" : "") + (OwnFrag.EXACT_SHIFT != 2 ? "#define A1_SH " + OwnFrag.EXACT_SHIFT + "\n" : "") + (shaded ? mcopt.metal.shade.terrain.ShadeTerrain.prefix() : "") + resource("/mcopt/own/terrain.metal");
+	}
+
+	public synchronized void prepareShading(boolean on) {
+		int i = on ? 1 : 0;
+		if (this.libraries[i] == 0 && this.preparing[i] == null) {
+			long ctx = this.ctx;
+			this.preparing[i] = java.util.concurrent.CompletableFuture.supplyAsync(() -> OwnNative.newLibrary(ctx, librarySource(on)));
+		}
+	}
+
+	public synchronized void shading(boolean on) {
+		if (this.shaded == on) return;
+		int i = on ? 1 : 0;
+		try {
+			if (this.libraries[i] == 0) {
+				prepareShading(on);
+				this.libraries[i] = (Long) this.preparing[i].join();
+			}
+			OwnNative.relib(this.own, this.libraries[i], on);
+		} catch (RuntimeException e) {
+			this.preparing[i] = null;
+			System.out.println("mcopt-own: the terrain's library " + (on ? "with" : "without") + " the shaders failed, drawing as before: "
+				+ String.valueOf(e.getMessage()).lines().limit(8).reduce((a, b) -> a + " | " + b).orElse(""));
+			return;
+		}
+		this.shaded = on;
+		if (on) mcopt.metal.shade.terrain.ShadeTerrain.created(this.own);
+		else mcopt.metal.shade.terrain.ShadeTerrain.released();
+		System.out.println("mcopt-own: the terrain draws " + (on ? "with" : "without") + " the shaders");
+	}
+
+	public synchronized void restage() {
+		if (!this.shaded) return;
+		OwnNative.relib(this.own, this.libraries[1], true);
+		mcopt.metal.shade.terrain.ShadeTerrain.created(this.own);
+	}
+
 	long ownHandle() {
 		return this.own;
 	}
@@ -370,7 +414,7 @@ public final class OwnTerrain {
 		if (instance == null) return false;
 		if (layer != ChunkSectionLayer.TRANSLUCENT) return true;
 		boolean oit = Minecraft.getInstance().options.improvedTransparency().get()
-			&& !(mcopt.metal.shade.Shade.ENABLED && !"false".equals(System.getProperty("mcopt.shade.oitOff")));
+			&& !(mcopt.metal.shade.Shade.on() && !"false".equals(System.getProperty("mcopt.shade.oitOff")));
 		return TRANSLUCENT && !oit;
 	}
 
@@ -2411,7 +2455,7 @@ public final class OwnTerrain {
 	public boolean drawTranslucent(CameraRenderState camera, long fadeMs, GpuSampler sampler, GpuTextureView atlas, List<SectionRenderDispatcher.RenderSection> visible) {
 		if (!TRANSLUCENT || !MetalBridge.inRenderPass(this.encoder)) return false;
 		if (PROBE_MS > 0 && (PROBE_MODES[this.probeMode].equals("notrans") || PROBE_MODES[this.probeMode].equals("skipall"))) return true;
-		if (mcopt.metal.shade.terrain.ShadeTerrain.ON) mcopt.metal.shade.terrain.ShadeTerrain.beforeTranslucent(this.encoder);
+		if (mcopt.metal.shade.terrain.ShadeTerrain.ON && mcopt.metal.shade.Shade.on()) mcopt.metal.shade.terrain.ShadeTerrain.beforeTranslucent(this.encoder);
 		if (NO_FADE) fadeMs = 0;
 		int k = (int) (this.frame % FRAMES);
 		GpuBufferSlice projection = RenderSystem.getProjectionMatrixBuffer(), fog = RenderSystem.getShaderFog();

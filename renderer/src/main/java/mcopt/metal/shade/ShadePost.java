@@ -1,3 +1,4 @@
+// Modified for Russet: the bloom pyramid is made again when the preset changes its levels (reread).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -240,6 +241,10 @@ public final class ShadePost {
 		sizeBloom(w, h);
 		ShadeFrameUpdater.LOOK.snapExposure();
 		System.out.println("[mcopt] shade: HDR targets " + w + "x" + h + ", bloom " + bloomLevels.length + " levels");
+	}
+
+	static void reread() {
+		if (bloomLevels.length != (ShadeConfig.BLOOM ? ShadeConfig.BLOOM_LEVELS : 0)) bloomWidth = bloomHeight = 0;
 	}
 
 	private static void sizeBloom(int w, int h) {

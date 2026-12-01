@@ -1,3 +1,5 @@
+// Modified for Russet: follows Shade.INSTALLED (the shaders loaded, as they can be switched while the game runs) where it read Shade.ENABLED;
+// RES read again with the preset (reread).
 // Copyright 2026 mcopt-shade contributors. Licensed under the Apache License, Version 2.0 (LICENSE).
 package mcopt.metal.shade.shadow;
 
@@ -7,9 +9,15 @@ public final class ShadowConfig {
 	private ShadowConfig() {
 	}
 
-	public static final boolean SHADE = mcopt.metal.shade.Shade.ENABLED;
+	/** Russet: the map's size again (Shade.reread); ShadowPass makes its maps again at it. */
+	public static void reread() {
+		RES = clamp(Integer.getInteger("mcopt.shade.shadowRes", mcopt.metal.shade.Shade.TIER >= 3 ? 3072 : 2048), 512, 8192);
+		ShadowPass.reread();
+	}
+
+	public static final boolean SHADE = mcopt.metal.shade.Shade.INSTALLED;
 	public static final boolean SHADOWS = mcopt.metal.shade.Shade.SHADOWS;
-	public static final int RES = clamp(Integer.getInteger("mcopt.shade.shadowRes", mcopt.metal.shade.Shade.TIER >= 3 ? 3072 : 2048), 512, 8192);
+	public static volatile int RES = clamp(Integer.getInteger("mcopt.shade.shadowRes", mcopt.metal.shade.Shade.TIER >= 3 ? 3072 : 2048), 512, 8192);
 	public static final int DEPTH_BITS = Integer.getInteger("mcopt.shade.shadowDepth", 16) == 32 ? 32 : 16;
 	public static final float DIST = clamp(floatProp("mcopt.shade.shadowDist", 128f), 16f, 1024f);
 	public static final float NEAR = clamp(floatProp("mcopt.shade.shadowNear", DIST / 4f), 4f, DIST);

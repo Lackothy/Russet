@@ -54,7 +54,7 @@ public final class LoadingScreen {
         if (loaded) {
             shown = Math.min(1, shown + dt * 0.6);
         }
-        if (shown >= 0.999 && fullAt < 0) {
+        if (loaded && shown >= 0.999 && fullAt < 0) {
             shown = 1;
             fullAt = t;
         }

@@ -1,3 +1,4 @@
+// Modified for Russet: the Soft look's sky (shadeSoftSkyPixel, shadeSoftSkyFog).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -20,7 +21,8 @@ struct SkyOut {
 static float3 shadeSkyPixel(float3 dir, texture2d<half> skyLut, sampler skyLutSmplr, constant ShadeFrame &sf, constant ShadeLook &sl, float ex,
                             constant ShadeResources &sr, float2 pixel) {
 	float pixelAngle = 2.0 * atan(1.0 / max(abs(sf.proj[1][1]), 1e-3)) * sf.screen.w;
-	float3 sky = shadeSkyRadiance2(dir, skyLut, skyLutSmplr, sf, sl, sr.milkyWay, pixelAngle);
+	// Russet: the Soft look's sky, sun, moon and stars (shade_soft.metal)
+	float3 sky = shadeSoft(sl) ? shadeSoftSkyPixel(dir, sf, sl) : shadeSkyRadiance2(dir, skyLut, skyLutSmplr, sf, sl, sr.milkyWay, pixelAngle);
 	if (sl.night.z > 0.002) {
 		if (shadeDimsBit(sl, SHADE_DIMS_AURORA_TEX)) sky += shadeAuroraTex(dir, sf, sr, pixel);
 #ifndef SHADE_LEAN_NOAURORA
@@ -36,6 +38,7 @@ static float3 shadeSkyPixel(float3 dir, texture2d<half> skyLut, sampler skyLutSm
 #else
 	sky += fl;
 #endif
+	if (shadeSoft(sl)) sky = shadeSoftSkyFog(sky, dir, sf, sl);
 	float vanillaSky = dir.y <= 0.0 ? 1.0 : saturate(min(16.0 / max(dir.y, 1e-3), 512.0) / max(sf.fogSky.x, 1.0));
 	return shadeFinish2(sky, vanillaSky, sf, sl, ex);
 }

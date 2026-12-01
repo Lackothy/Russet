@@ -1,3 +1,5 @@
+// Modified for Russet: shade_soft.metal (the Soft look) in the prelude and the sky LUT's library; the End sky pipeline wherever Soft
+// draws the End.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -57,7 +59,7 @@ public final class ShadeMsl {
 
 	public static String prelude() {
 		if (prelude == null) {
-			prelude = "#define MCOPT_SHADE\n" + HAZE_DEFINES + resource("shade_look.metal") + "\n" + resource("shade_common.metal") + "\n" + resource("shade_clouds.metal") + "\n"
+			prelude = "#define MCOPT_SHADE\n" + HAZE_DEFINES + resource("shade_look.metal") + "\n" + resource("shade_common.metal") + "\n" + resource("shade_soft.metal") + "\n" + resource("shade_clouds.metal") + "\n"
 				+ resource("shade_m2.metal") + "\n"
 				+ resource("shade_dims.metal") + "\n"
 				+ mcopt.metal.shade.light.DynLightMsl.prelude()
@@ -142,7 +144,7 @@ public final class ShadeMsl {
 	}
 
 	public static String lut() {
-		return resource("shade_look.metal") + "\n" + resource("shade_common.metal") + "\n" + resource("sky_lut.metal");
+		return resource("shade_look.metal") + "\n" + resource("shade_common.metal") + "\n" + resource("shade_soft.metal") + "\n" + resource("sky_lut.metal");
 	}
 
 	private static final String WEATHER_SIGNATURE = "fragment main0_out main0(main0_in in [[stage_in]]";
@@ -304,7 +306,7 @@ public final class ShadeMsl {
 			ShadeMsl::weather, List.of()));
 		if (ShadeWeather.MODULE && ShadeWeather.LIGHTNING) MetalShaderRegistry.register(LIGHTNING, new MetalShaderRegistry.Variant(null, ShadeMsl::lightning, List.of()));
 		MetalShaderRegistry.register(STARS, new MetalShaderRegistry.Variant(generated -> starsVertex, null, matrices));
-		if (mcopt.metal.shade.dims.DimsConfig.DIMS) {
+		if (mcopt.metal.shade.dims.DimsConfig.DIMS || ShadeConfig.SOFT_DIMS) { // Russet: Soft's End sky without HDR too (far terrain)
 			MetalShaderRegistry.register(END_SKY, new MetalShaderRegistry.Variant(generated -> endSkyVertex, generated -> endSkyFragment,
 				List.of("DynamicTransforms", "Projection", "Sampler0")));
 		}
