@@ -191,14 +191,25 @@ void mc_shade_reopen_hook(int on) {
 	mc_reopen_hook = on ? reopenBind : NULL;
 }
 
-static void useResources(id<MTLRenderCommandEncoder> r, MTLRenderStages stages) {
+static void useResources(id<MTLRenderCommandEncoder> r, MTLRenderStages stages, id<MTLTexture> skipTarget) {
 	id<MTLResource> list[SHADE_RESOURCES];
 	NSUInteger n = 0;
+	BOOL dummyAdded = NO;
 	for (int i = 0; i < SHADE_RESOURCES; i++) {
-		id<MTLTexture> t = resourceTextures[i] ? resourceTextures[i] : dummyTexture;
-		if (t) list[n++] = t;
+		id<MTLTexture> t = resourceTextures[i];
+		if (!t) {
+			if (dummyAdded || !dummyTexture) continue;
+			t = dummyTexture;
+			dummyAdded = YES;
+		}
+		if (t == skipTarget) continue;
+		list[n++] = t;
 	}
 	if (n) [r useResources:list count:n usage:MTLResourceUsageRead stages:stages];
+}
+
+const void *mc_shade_frame_bytes(void) {
+	return frameBuffer ? (const char *) frameBuffer.contents + frameOffset : NULL;
 }
 
 int mc_shade_bind_render(id<MTLRenderCommandEncoder> r) {
@@ -230,9 +241,25 @@ int mc_shade_bind_render(id<MTLRenderCommandEncoder> r) {
 	if (resourceBuffer) {
 		[r setVertexBuffer:resourceBuffer offset:0 atIndex:19];
 		[r setFragmentBuffer:resourceBuffer offset:0 atIndex:19];
-		useResources(r, MTLRenderStageVertex | MTLRenderStageFragment);
+		useResources(r, MTLRenderStageVertex | MTLRenderStageFragment, nil);
 	}
 	return 1;
+}
+
+void mc_shade_bind_sky_lut(id<MTLRenderCommandEncoder> r) {
+	if (!r || !frameBuffer) return;
+	[r setFragmentBuffer:frameBuffer offset:frameOffset atIndex:16];
+	if (state && state->lut) {
+		[r setFragmentTexture:state->lut atIndex:17];
+		[r setFragmentSamplerState:state->linear atIndex:13];
+	}
+}
+
+void mc_shade_bind_frame_look_gpu(id<MTLRenderCommandEncoder> r) {
+	if (!r || !frameBuffer) return;
+	[r setFragmentBuffer:frameBuffer offset:frameOffset atIndex:16];
+	if (lookBuffer) [r setFragmentBuffer:lookBuffer offset:lookOffset atIndex:17];
+	if (gpuBuffer) [r setFragmentBuffer:gpuBuffer offset:0 atIndex:18];
 }
 
 int mc_shade_bind_compute(id<MTLComputeCommandEncoder> c) {
@@ -378,13 +405,13 @@ id<MTLBuffer> mc_shade_buffer(Ctx *ctx, uint64_t size) {
 	return b;
 }
 
-static void bindGlobalsRender(id<MTLRenderCommandEncoder> r) {
+static void bindGlobalsRender(id<MTLRenderCommandEncoder> r, id<MTLTexture> skipTarget) {
 	if (frameBuffer) [r setFragmentBuffer:frameBuffer offset:frameOffset atIndex:16];
 	if (lookBuffer) [r setFragmentBuffer:lookBuffer offset:lookOffset atIndex:17];
 	if (gpuBuffer) [r setFragmentBuffer:gpuBuffer offset:0 atIndex:18];
 	if (resourceBuffer) {
 		[r setFragmentBuffer:resourceBuffer offset:0 atIndex:19];
-		useResources(r, MTLRenderStageFragment);
+		useResources(r, MTLRenderStageFragment, skipTarget);
 	}
 	if (state && state->lut) {
 		[r setFragmentTexture:state->lut atIndex:17];
@@ -394,8 +421,8 @@ static void bindGlobalsRender(id<MTLRenderCommandEncoder> r) {
 	if (shadowSampler) [r setFragmentSamplerState:shadowSampler atIndex:12];
 }
 
-void mc_shade_pass(Enc *enc, id<MTLRenderPipelineState> pso, id<MTLTexture> target, int load, id<MTLTexture> const *textures, int count,
-                   const void *bytes, int length, const char *label) {
+static void encodeFullscreenPass(Enc *enc, id<MTLRenderPipelineState> pso, id<MTLTexture> target, int load, id<MTLTexture> const *textures, int count,
+                                 const void *bytes, int length, int bindMode, const char *label) {
 	if (!pso || !target) return;
 	@autoreleasepool {
 		id<MTLCommandBuffer> cb = mc_frame_cmd(enc);
@@ -421,11 +448,43 @@ void mc_shade_pass(Enc *enc, id<MTLRenderPipelineState> pso, id<MTLTexture> targ
 			mc_profile_note(enc, r, 'S', info);
 		}
 		[r setRenderPipelineState:pso];
-		bindGlobalsRender(r);
+		if (bindMode == 2) bindGlobalsRender(r, target);
+		else if (bindMode == 1 && gpuBuffer) [r setFragmentBuffer:gpuBuffer offset:0 atIndex:18];
 		for (int i = 0; i < count; i++) if (textures[i]) [r setFragmentTexture:textures[i] atIndex:i];
 		if (bytes && length > 0) [r setFragmentBytes:bytes length:length atIndex:0];
 		[r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 		[r endEncoding];
+	}
+}
+
+void mc_shade_pass(Enc *enc, id<MTLRenderPipelineState> pso, id<MTLTexture> target, int load, id<MTLTexture> const *textures, int count,
+                   const void *bytes, int length, const char *label) {
+	encodeFullscreenPass(enc, pso, target, load, textures, count, bytes, length, 2, label);
+}
+
+void mc_shade_pass_plain(Enc *enc, id<MTLRenderPipelineState> pso, id<MTLTexture> target, int load, id<MTLTexture> const *textures, int count,
+                         const void *bytes, int length, int bindGpu, const char *label) {
+	encodeFullscreenPass(enc, pso, target, load, textures, count, bytes, length, bindGpu ? 1 : 0, label);
+}
+
+void mc_shade_exposure_run(Enc *enc, id<MTLComputePipelineState> histPso, id<MTLComputePipelineState> expPso, id<MTLTexture> histTex) {
+	if (!expPso) return;
+	@autoreleasepool {
+		id<MTLCommandBuffer> cb = mc_frame_cmd(enc);
+		id<MTLComputeCommandEncoder> c = [cb computeCommandEncoder];
+		c.label = @"mcopt shade: histogram + exposure";
+		if (lookBuffer) [c setBuffer:lookBuffer offset:lookOffset atIndex:17];
+		if (gpuBuffer) [c setBuffer:gpuBuffer offset:0 atIndex:18];
+		if (histPso && histTex) {
+			int gw = ((int) histTex.width + 1) / 2;
+			int gh = ((int) histTex.height + 1) / 2;
+			[c setComputePipelineState:histPso];
+			[c setTexture:histTex atIndex:0];
+			[c dispatchThreads:MTLSizeMake((NSUInteger) gw, (NSUInteger) gh, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+		}
+		[c setComputePipelineState:expPso];
+		[c dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+		[c endEncoding];
 	}
 }
 

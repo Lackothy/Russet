@@ -42,7 +42,19 @@ struct TaaParams {
 	float4 misc;
 	float4 sharpen;
 	float4x4 reproj;
+	float4 leafNow;
+	float4 leafPrev;
+	float4 leafCam;
 };
+
+static inline float3 taaLeafSway(float3 a, float4 ph, float A) {
+	const float K = 6.2831853 / 32.0;
+	float3 d;
+	d.x = sin(ph.x + dot(a, K * float3(3, 2, 5))) + 0.5 * sin(ph.y + dot(a, K * float3(-7, 4, 3)));
+	d.y = 0.5 * sin(ph.z + dot(a, K * float3(5, -3, 2)));
+	d.z = sin(ph.y + dot(a, K * float3(-2, 5, 4))) + 0.5 * sin(ph.w + dot(a, K * float3(6, 3, -5)));
+	return d * A;
+}
 
 #define TAA_MOVERS 32
 struct TaaMovers {
@@ -105,13 +117,19 @@ static inline half3 taaCatmullRom(texture2d<half> tex, sampler s, float2 uv, flo
 		+ taaTap(cc.rgb, rescale, comp) * (w12.x * w12.y)
 		+ taaTap(tex.sample(s, float2(t3.x, t12.y)).rgb, rescale, comp) * (w3.x * w12.y)
 		+ taaTap(tex.sample(s, float2(t12.x, t3.y)).rgb, rescale, comp) * (w12.x * w3.y);
-	half wsum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+	half wsum = w12.x + w12.y - w12.x * w12.y;
 	return max(c / wsum, 0.0h);
+}
+
+static inline bool taaSameLayer(float a, float b) {
+	bool sa = a > 60000.0, sb = b > 60000.0;
+	if (sa || sb) return sa == sb;
+	return abs(a - b) <= 0.15 * min(a, b) + 0.5;
 }
 
 struct TaaOut {
 	half4 color [[color(0)]];
-	half depth [[color(1)]];
+	half4 depth [[color(1)]];
 };
 
 static inline TaaOut taauResolve(float2 q, constant TaaParams &p, constant float4 &exposure, constant TaaMovers &movers, texture2d<half> cur,
@@ -123,23 +141,30 @@ static inline TaaOut taauResolve(float2 q, constant TaaParams &p, constant float
 	int2 last = int2(p.input.xy) - 1;
 	int2 base = clamp(int2(floor(pin)), int2(1), last - 1);
 
-	half2 off = half2(float2(base) + 0.5 - pin);
-	half3 ox = half3(off.x - 1.0h, off.x, off.x + 1.0h), oy = half3(off.y - 1.0h, off.y, off.y + 1.0h);
-	half3 wx = exp(-2.29h * ox * ox), wy = exp(-2.29h * oy * oy);
-	half3 sum = 0.0h, m1 = 0.0h, m2 = 0.0h;
-	constexpr sampler texel(coord::pixel, filter::nearest, address::clamp_to_edge);
-	float2 centre = float2(base) + 0.5;
-	for (int dy = 0; dy < 3; dy++) {
-		for (int dx = 0; dx < 3; dx++) {
-			half3 c = taaCompress(clamp(cur.sample(texel, centre, int2(dx - 1, dy - 1)).rgb, 0.0h, 60000.0h));
-			sum += c * (wx[dx] * wy[dy]);
-			m1 += c;
-			m2 += c * c;
-		}
-	}
 	constexpr sampler point(filter::nearest, address::clamp_to_edge);
 	float4 z4 = curDepth.gather(point, pin / float2(curDepth.get_width(), curDepth.get_height()));
 	float zmax = max(max(z4.x, z4.y), max(z4.z, z4.w));
+
+	half2 off = half2(float2(base) + 0.5 - pin);
+	half3 ox = half3(off.x - 1.0h, off.x, off.x + 1.0h), oy = half3(off.y - 1.0h, off.y, off.y + 1.0h);
+	half3 wx = exp2(-3.30377h * ox * ox), wy = exp2(-3.30377h * oy * oy);
+	half3 sum = 0.0h, m1 = 0.0h, m2 = 0.0h;
+	uint leafCount = 0u;
+	constexpr sampler texel(coord::pixel, filter::nearest, address::clamp_to_edge);
+	float2 centre = float2(base) + 0.5;
+	for (int dy = 0; dy < 3; dy++) {
+		half3 row = 0.0h;
+		for (int dx = 0; dx < 3; dx++) {
+			half4 s = cur.sample(texel, centre, int2(dx - 1, dy - 1));
+			leafCount += uint(s.a > 1.5h);
+			half3 c = taaCompress(clamp(s.rgb, 0.0h, 60000.0h));
+			row += c * wx[dx];
+			m1 += c;
+			m2 += c * c;
+		}
+		sum += row * wy[dy];
+	}
+	if (p.leafCam.w <= 0.5) leafCount = 0u;
 	half wsum = (wx.x + wx.y + wx.z) * (wy.x + wy.y + wy.z);
 	half wnear = max3(wx.x, wx.y, wx.z) * max3(wy.x, wy.y, wy.z);
 	half3 current = sum / wsum;
@@ -148,34 +173,157 @@ static inline TaaOut taauResolve(float2 q, constant TaaParams &p, constant float
 
 	float2 ndc = q * p.output.zw * 2.0 - 1.0;
 	float4 v4 = float4(ndc, zmax, 1.0);
-	float iw = 1.0 / dot(float4(p.invCur[0].w, p.invCur[1].w, p.invCur[2].w, p.invCur[3].w), v4);
-	float4 prev = (p.reproj * v4) * iw;
+	float4 invWRow = float4(p.invCur[0].w, p.invCur[1].w, p.invCur[2].w, p.invCur[3].w);
+	float iw = 1.0 / dot(invWRow, v4);
 	float viewDepth = iw;
 	float3 moved = float3(0.0);
-	if (taaMoversOn && movers.count.x > 0u && zmax > 0.0) {
-		moved = taaMoverDelta((p.invCur * v4).xyz * iw, movers);
-		prev -= p.prevVP * float4(moved, 0.0);
+	half la = 0.0h;
+	if (leafCount > 0u && zmax > 0.0) {
+		int dx0 = off.x > 0.0h ? -1 : 0, dx1 = dx0 + 1;
+		int dy0 = off.y > 0.0h ? -1 : 0, dy1 = dy0 + 1;
+		int2 pick = z4.x == zmax ? int2(dx0, dy1) : z4.y == zmax ? int2(dx1, dy1) : z4.z == zmax ? int2(dx1, dy0) : int2(dx0, dy0);
+		la = cur.read(uint2(base + pick)).a;
 	}
-	float2 uvPrev = prev.xy / prev.w * 0.5 + 0.5;
+	bool leafMoved = la > 1.5h;
+	bool camStill = p.blend.w < -0.5 && p.misc.w < 0.5;
+	bool hasMovers = taaMoversOn && movers.count.x > 0u && zmax > 0.0;
+	if (camStill && !leafMoved && hasMovers) {
+		moved = taaMoverDelta((p.invCur * v4).xyz * iw, movers);
+	}
+	bool stillPx = camStill && !leafMoved && all(moved == float3(0.0));
+	float4 prev;
+	float2 uvPrev;
+	if (stillPx) {
+		prev = float4(ndc * iw, 0.0, iw);
+		uvPrev = q * p.output.zw;
+	} else {
+		prev = (p.reproj * v4) * iw;
+		if (hasMovers) {
+			if (!camStill || leafMoved) moved = taaMoverDelta((p.invCur * v4).xyz * iw, movers);
+			prev -= p.prevVP * float4(moved, 0.0);
+		}
+		if (leafMoved) {
+			float A = float(la) - 2.0;
+			float3 w = (p.invCur * v4).xyz * iw;
+			float3 a = w + p.leafCam.xyz;
+			float3 leafDelta = taaLeafSway(a, p.leafNow, A) - taaLeafSway(a, p.leafPrev, A);
+			prev -= p.prevVP * float4(leafDelta, 0.0);
+		}
+		uvPrev = prev.xy / prev.w * 0.5 + 0.5;
+	}
 
 	TaaOut o;
 	bool skyNow = zmax <= 0.0;
-	o.depth = skyNow ? half(65000.0) : half(clamp(viewDepth, 0.0, 60000.0));
+	float vdNear = skyNow ? 65000.0 : clamp(viewDepth, 0.01, 60000.0);
+	float zmin = min(min(z4.x, z4.y), min(z4.z, z4.w));
 	bool valid = p.blend.w < 0.5 && prev.w > 0.0 && all(uvPrev > 0.0) && all(uvPrev < 1.0);
 	half age = 0.0h;
 	half3 history = current;
 	half disocclusion = 0.0h;
+	o.depth = half4(half(vdNear), 1.0h, half(vdNear), half(vdNear));
 	if (valid) {
-		uint2 hp = uint2(min(uvPrev * p.output.xy, p.output.xy - 1.0));
-		float stored = float(histDepth.read(hp).r);
-		bool skyThen = stored > 60000.0;
-		float tolerance = 0.03 * prev.w + 0.1;
-		disocclusion = skyNow || skyThen ? half(skyNow != skyThen) : half(saturate((abs(stored - prev.w) - tolerance) / tolerance));
+		uint2 hp = stillPx ? uint2(q) : uint2(min(uvPrev * p.output.xy, p.output.xy - 1.0));
+		half4 pd = histDepth.read(hp);
+		if (!stillPx) {
+			float stored = float(pd.r);
+			bool skyThen = stored > 60000.0;
+			float tolerance = 0.03 * prev.w + 0.1;
+			disocclusion = skyNow || skyThen ? half(skyNow != skyThen) : half(saturate((abs(stored - prev.w) - tolerance) / tolerance));
+			if (disocclusion > 0.0h && ((zmin <= 0.0 && zmax > 0.0) || (zmin > 0.0 && zmax > zmin * 1.15))) {
+				float4 vFar = float4(ndc, zmin, 1.0);
+				float iwFar = 1.0 / dot(invWRow, vFar);
+				float4 prevFar = (p.reproj * vFar) * iwFar;
+				float2 uvPrevFar = prevFar.xy / max(prevFar.w, 1e-4) * 0.5 + 0.5;
+				float2 parallax = (uvPrevFar - uvPrev) * p.output.xy;
+				if (dot(parallax, parallax) < 2.25) {
+					bool farMatch = (zmin <= 0.0) ? skyThen : (!skyThen && abs(stored - prevFar.w) < 0.05 * prevFar.w + 0.15);
+					if (farMatch) disocclusion = 0.0h;
+				}
+			}
+			if (disocclusion > 0.0h && skyNow != skyThen && leafCount > 0u) {
+				if (camStill) {
+					if (leafCount >= 3u) {
+						disocclusion = 0.0h;
+					} else if (skyNow || zmin <= 0.0) {
+						disocclusion = 0.0h;
+					}
+				} else if (leafCount >= 3u) {
+					disocclusion = min(disocclusion, 0.15h);
+				}
+			}
+		}
+		bool isEdgeNow = !skyNow && (zmin <= 0.0 || zmax > zmin * 1.25);
+		float pN = float(pd.b), pF = float(pd.a);
+		bool pTwo = pF > pN * 1.22 + 0.5;
+		if (isEdgeNow || pTwo || (disocclusion < 0.5h && !taaSameLayer(vdNear, pN))) {
+			float cN = vdNear, cF = vdNear, cCen = vdNear;
+			half curW = 1.0h;
+			if (isEdgeNow) {
+				cF = zmin <= 0.0 ? 65000.0 : clamp(1.0 / dot(invWRow, float4(ndc, zmin, 1.0)), 0.01, 60000.0);
+				float2 fg = fract(pin - 0.5);
+				float zCen = fg.y >= 0.5 ? (fg.x >= 0.5 ? z4.y : z4.x) : (fg.x >= 0.5 ? z4.z : z4.w);
+				float zSplit = zmin <= 0.0 ? 0.0 : sqrt(zmin * zmax);
+				bool cenIsNear = zCen > zSplit;
+				curW = cenIsNear ? 1.0h : 0.0h;
+				cCen = cenIsNear ? cN : cF;
+			}
+			float outN = cN, outF = cF;
+			half outW = curW;
+			if (disocclusion < 0.5h) {
+				half pW = pd.g;
+				half covA = stillPx ? (isEdgeNow ? 0.07h : 0.25h) : 0.30h;
+				if (pTwo) {
+					bool mN = taaSameLayer(cCen, pN);
+					bool mF = !mN && taaSameLayer(cCen, pF);
+					if (mN || mF) {
+						outW = mix(pW, mN ? 1.0h : 0.0h, covA);
+						outN = mN ? mix(pN, cCen, 0.25) : pN;
+						outF = mF ? (pF > 60000.0 ? 65000.0 : mix(pF, cCen, 0.25)) : pF;
+						if (isEdgeNow) {
+							if (taaSameLayer(cN, outN)) outN = mix(outN, cN, 0.25);
+							if (taaSameLayer(cF, outF)) outF = cF > 60000.0 ? 65000.0 : mix(outF, cF, 0.25);
+						}
+					}
+				} else if (isEdgeNow) {
+					if (taaSameLayer(pN, cN)) {
+						outN = mix(pN, cN, 0.25); outF = cF; outW = mix(1.0h, curW, covA);
+					} else if (taaSameLayer(pN, cF)) {
+						outN = cN; outF = cF > 60000.0 ? 65000.0 : mix(pN, cF, 0.25); outW = mix(0.0h, curW, covA);
+					}
+				} else {
+					if (cN < pN) { outN = cN; outF = pN; outW = covA; }
+					else { outN = pN; outF = cN; outW = 1.0h - covA; }
+				}
+			}
+			if (outW > 0.985h) { outF = outN; outW = 1.0h; }
+			else if (outW < 0.015h) { outN = outF; outW = 1.0h; }
+			o.depth = half4(half(vdNear), outW, half(outN), half(outF));
+		}
+		if (disocclusion < 1.0h || p.misc.w >= 0.5) {
+			if (stillPx) {
+				half4 hc0 = hist.read(hp);
+				age = hc0.a;
 #ifndef TAA_LINEAR_HISTORY
-		history = taaCatmullRom(hist, linear, uvPrev, p.output.xy, p.output.zw, age, float(rescale), taaHdr);
+				history = taaTap(hc0.rgb, float(rescale), taaHdr);
 #else
-		history = taaCompress(min(taaCatmullRom(hist, linear, uvPrev, p.output.xy, p.output.zw, age) * rescale, half3(60000.0h)));
+				history = taaCompress(min(min(hc0.rgb, half3(16384.0h)) * rescale, half3(60000.0h)));
 #endif
+			} else if (max3(sigma.x, sigma.y, sigma.z) < max(0.003h, max3(mean.x, mean.y, mean.z) * 0.01h)) {
+				half4 hc0 = hist.sample(linear, uvPrev);
+				age = hc0.a;
+#ifndef TAA_LINEAR_HISTORY
+				history = taaTap(hc0.rgb, float(rescale), taaHdr);
+#else
+				history = taaCompress(min(min(hc0.rgb, half3(16384.0h)) * rescale, half3(60000.0h)));
+#endif
+			} else {
+#ifndef TAA_LINEAR_HISTORY
+				history = taaCatmullRom(hist, linear, uvPrev, p.output.xy, p.output.zw, age, float(rescale), taaHdr);
+#else
+				history = taaCompress(min(taaCatmullRom(hist, linear, uvPrev, p.output.xy, p.output.zw, age) * rescale, half3(60000.0h)));
+#endif
+			}
+		}
 	}
 	half3 extent = half(p.blend.y) * sigma + 0.002h;
 	half3 v = history - mean;
@@ -184,10 +332,34 @@ static inline TaaOut taauResolve(float2 q, constant TaaParams &p, constant float
 	half3 clipped = outside > 1.0h ? mean + v / outside : history;
 	age *= 1.0h - disocclusion;
 	half alpha = age < 0.5h ? 1.0h : max(1.0h / (age + 1.0h), half(p.blend.x)) * mix(0.35h, 1.0h, wnear);
-	alpha = max(alpha, saturate((outside - 1.0h) * 0.25h) * 0.5h);
-	float motionPx = length(uvPrev * p.output.xy - q);
-	alpha = max(alpha, half(p.sharpen.y) * half(saturate(motionPx * 2.0)));
-	if (p.misc.z > 0.0) alpha = max(alpha, reactive.read(uint2(clamp(base, int2(0), int2(reactive.get_width(), reactive.get_height()) - 1))).r * half(p.misc.z));
+	half kf = 1.0h;
+	if (p.sharpen.z > 0.0) {
+		const half3 L = half3(0.25h, 0.5h, 0.25h);
+		half eL = max(dot(extent, L), 0.002h);
+		half d = (eL - abs(dot(history - mean, L))) / eL;
+		kf = mix(1.0h, saturate(4.0h * d + 0.1h), half(p.sharpen.z));
+	}
+	half hold = 1.0h;
+	// (candidate 7) flicker hold (Photon MIT 26c2906e c4_taa_exposure get_flicker_reduction, adapted; Photon Shaders by Benjamin
+	// Stott ("sixthsurge"), MIT License): an unclipped history well inside a wide box (a noisy, flickering neighbourhood: rippled
+	// reflections, leaves) is kept rather than replaced; only the running average, not the motion floor or the clip boost.
+	if (p.input.z > 0.0 && outside <= 1.0h) {
+		half3 dc = max(extent - abs(history - mean), 0.0h);
+		hold = 1.0h - half(p.input.z) * saturate(length(dc) * half(p.input.w));
+	}
+	alpha *= kf * hold;
+	alpha = max(alpha, saturate((outside - half(max(p.misc.y, 1.0))) * 0.25h) * 0.5h);
+	half floorW = 0.0h;
+	if (!stillPx) {
+		float motionPx = length(uvPrev * p.output.xy - q);
+		floorW = half(saturate(motionPx * 2.0));
+		if (p.sharpen.w > 0.0) {
+			float2 px = 1.0 - abs(2.0 * fract(uvPrev * p.output.xy) - 1.0);
+			floorW *= half(mix(1.0, 1.0 - sqrt(px.x * px.y), p.sharpen.w));
+		}
+	}
+	alpha = max(alpha, half(p.sharpen.y) * floorW * kf);
+	if (p.misc.z > 0.0 && alpha < 1.0h) alpha = max(alpha, reactive.read(uint2(clamp(base, int2(0), int2(reactive.get_width(), reactive.get_height()) - 1))).r * half(p.misc.z));
 	half3 resolved = mix(clipped, current, saturate(alpha));
 	float3 rgb = taaExpand(float3(resolved));
 	half newAge = min(age + 1.0h, half(p.blend.z));
@@ -218,7 +390,7 @@ fragment TaaOut taau_fs(TaaVOut in [[stage_in]], constant TaaParams &p [[buffer(
 
 struct TaaDebugOut {
 	half4 color [[color(0)]];
-	half depth [[color(1)]];
+	half4 depth [[color(1)]];
 	half4 view [[color(2)]];
 };
 

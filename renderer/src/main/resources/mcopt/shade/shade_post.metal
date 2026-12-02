@@ -84,12 +84,12 @@ fragment half4 shade_bloom_up(ShadeFsOut in [[stage_in]], texture2d<half> level 
                               constant ShadeBloomUp &p [[buffer(0)]]) {
 	half3 l = level.sample(shadeLinearClamp, in.uv).rgb;
 	float2 t = 1.0 / float2(coarser.get_width(), coarser.get_height());
-	half3 u = coarser.sample(shadeLinearClamp, in.uv).rgb * 0.25h;
-	u += coarser.sample(shadeLinearClamp, in.uv + float2(t.x, 0)).rgb * 0.125h + coarser.sample(shadeLinearClamp, in.uv - float2(t.x, 0)).rgb * 0.125h
-	    + coarser.sample(shadeLinearClamp, in.uv + float2(0, t.y)).rgb * 0.125h + coarser.sample(shadeLinearClamp, in.uv - float2(0, t.y)).rgb * 0.125h;
-	u += coarser.sample(shadeLinearClamp, in.uv + t).rgb * 0.0625h + coarser.sample(shadeLinearClamp, in.uv - t).rgb * 0.0625h
-	    + coarser.sample(shadeLinearClamp, in.uv + float2(t.x, -t.y)).rgb * 0.0625h + coarser.sample(shadeLinearClamp, in.uv + float2(-t.x, t.y)).rgb * 0.0625h;
-	return half4(l * half(p.w.x) + u * half(p.w.y), 1.0h);
+	float2 o = t * 0.70710678;
+	half3 u = coarser.sample(shadeLinearClamp, in.uv + o).rgb * 0.25h
+	        + coarser.sample(shadeLinearClamp, in.uv - o).rgb * 0.25h
+	        + coarser.sample(shadeLinearClamp, in.uv + float2(o.x, -o.y)).rgb * 0.25h
+	        + coarser.sample(shadeLinearClamp, in.uv + float2(-o.x, o.y)).rgb * 0.25h;
+	return half4(half3(min(float3(l) * p.w.x + float3(u) * p.w.y, 60000.0)), 1.0h);
 }
 
 struct ShadeFinalParams { float4 p; float4 q; float4 v; float4 r; float4 x; float4 a; };
@@ -118,40 +118,45 @@ static inline half3 shadeSharpen(texture2d<half> img, uint2 px, half3 m, half am
 	return clamp(m + (m - (n + s + e + w) * 0.25h) * k, lo, hi);
 }
 
-static inline half3 shadeVlScaled(half3 rgb, half rr, bool airNeg) {
-	return airNeg ? max(rgb, 0.0h) * saturate(rr) + min(rgb, 0.0h) * min(rr, 16.0h) : rgb * saturate(rr);
+static inline half3 shadeVlScaled(half3 rgb, half rr, half airNegCap) {
+	return airNegCap > 1.0h ? max(rgb, 0.0h) * saturate(rr) + min(rgb, 0.0h) * min(rr, airNegCap) : rgb * saturate(rr);
 }
 static inline half4 shadeVlUpsample(texture2d<half> vlT, texture2d<half> vlD, float2 uv, float dist, float maxD, float2 uvScale,
-                                    float mode = 0.0, float tolScale = 1.0, bool airNeg = false) {
-	float2 size = float2(vlT.get_width(), vlT.get_height()) * uvScale;
-	uv = min(uv * uvScale, uvScale - 0.5 / float2(vlT.get_width(), vlT.get_height()));
-	float2 lp = uv / uvScale * size - 0.5;
-	float2 fl = floor(lp);
-	half2 fr = half2(lp - fl);
-	int2 base = int2(fl), hi = int2(size) - 1;
-	half invTol = half(1.0 / ((0.04 * dist + 0.15) * max(tolScale, 0.05)));
-	half hd = half(min(dist, 3e4));
+                                    float mode = 0.0, float tolScale = 1.0, half airNegCap = 1.0h) {
+	float2 dim = float2(vlT.get_width(), vlT.get_height());
+	uv = min(uv * uvScale, uvScale - 0.5 / dim);
+	float tolerance = (0.04 * dist + 0.15) * max(tolScale, 0.05);
+	float hd = min(dist, 3e4);
 	half4 dd = vlD.gather(shadeLinearClamp, uv, int2(0), component::w);
-	if (mode > 1.5) {
+	if (mode > 1.5 && mode < 3.5) {
 		half4 s = vlT.sample(shadeLinearClamp, uv);
 		if (mode < 2.5) return s;
-		half4 bw4 = half4((1.0h - fr.x) * fr.y, fr.x * fr.y, fr.x * (1.0h - fr.y), (1.0h - fr.x) * (1.0h - fr.y));
-		half mD = half(maxD), avgD = dot(bw4, min(dd, mD));
-		return half4(s.rgb * clamp((min(hd, mD) + 0.5h) / (avgD + 0.5h), 0.0h, 4.0h), s.a);
+		float2 lp3 = uv * dim - 0.5;
+		half2 fr3 = half2(lp3 - floor(lp3));
+		half4 bw4 = half4((1.0h - fr3.x) * fr3.y, fr3.x * fr3.y, fr3.x * (1.0h - fr3.y), (1.0h - fr3.x) * (1.0h - fr3.y));
+		float mD = maxD, avgD = dot(float4(bw4), min(float4(dd), mD));
+		return half4(s.rgb * half(clamp((min(hd, mD) + 0.5) / (avgD + 0.5), 0.0, 4.0)), s.a);
 	}
-	if (all(abs(dd - hd) * invTol < 0.5h)) return vlT.sample(shadeLinearClamp, uv);
+	if (all(abs(float4(dd) - hd) < 0.5 * tolerance)) return vlT.sample(shadeLinearClamp, uv);
+	float2 lp = uv * dim - 0.5;
+	float2 fl = floor(lp);
+	half2 fr = half2(lp - fl);
+	int2 base = int2(fl), hi = int2(dim * uvScale) - 1;
 	half4 sum = 0.0h, bestC = half4(0.0h, 0.0h, 0.0h, 1.0h);
-	half wsum = 0.0h, best = 6e4h, bestD = 1.0h;
+	half4 sv[4];
+	half wsum = 0.0h;
+	float best = 6e4, bestD = 1.0;
 	for (int j = 0; j <= 1; j++) {
 		for (int i = 0; i <= 1; i++) {
 			uint2 q = uint2(clamp(base + int2(i, j), int2(0), hi));
 			half4 s = vlT.read(q);
+			sv[j * 2 + i] = s;
 			half sd = j == 0 ? (i == 0 ? dd.w : dd.z) : (i == 0 ? dd.x : dd.y);
 			half bw = (i == 0 ? 1.0h - fr.x : fr.x) * (j == 0 ? 1.0h - fr.y : fr.y) + 1e-3h;
-			half diff = abs(sd - hd);
-			half x = diff * invTol;
+			float diff = abs(float(sd) - hd);
+			half x = half(min(diff / tolerance, 32.0));
 			half w = bw / (1.0h + x * x * (1.0h + x));
-			sum += s * w;
+			sum += s * half(w);
 			wsum += w;
 			if (diff < best) {
 				best = diff;
@@ -160,23 +165,67 @@ static inline half4 shadeVlUpsample(texture2d<half> vlT, texture2d<half> vlD, fl
 			}
 		}
 	}
-	if (wsum > 0.02h) return sum / wsum;
-	half mD = half(maxD);
+	if (mode > 3.5) {
+		const int2 ring[8] = {int2(-1, 0), int2(2, 1), int2(0, 2), int2(1, -1), int2(-2, -1), int2(3, 0), int2(1, 3), int2(-1, 2)};
+		for (int k = 0; k < 8; k++) {
+			uint2 q = uint2(clamp(base + ring[k], int2(0), hi));
+			half4 s = vlT.read(q);
+			float diff = abs(float(vlD.read(q).a) - hd);
+			half x = half(min(diff / tolerance, 32.0));
+			half w = 0.35h / (1.0h + x * x * (1.0h + x));
+			sum += s * w;
+			wsum += w;
+		}
+		half4 mean = wsum > 1e-4h ? sum / wsum : bestC;
+		half4 ratio = 0.0h;
+		half bsum = 0.0h;
+		float mD = maxD;
+		for (int j = 0; j <= 1; j++) {
+			for (int i = 0; i <= 1; i++) {
+				half4 s = sv[j * 2 + i];
+				half sd = j == 0 ? (i == 0 ? dd.w : dd.z) : (i == 0 ? dd.x : dd.y);
+				half bw = (i == 0 ? 1.0h - fr.x : fr.x) * (j == 0 ? 1.0h - fr.y : fr.y) + 1e-3h;
+				ratio += half4(shadeVlScaled(s.rgb, half((min(hd, mD) + 0.5) / (min(float(sd), mD) + 0.5)), airNegCap), s.a) * bw;
+				bsum += bw;
+			}
+		}
+		return mix(ratio / bsum, mean, smoothstep(0.0h, 0.08h, wsum));
+	}
+	if (wsum >= 0.15h) return sum / wsum;
+	half probeFade = 1.0h - smoothstep(0.06h, 0.15h, wsum);
+	if (probeFade > 0.0h) {
+		const int2 probes[4] = {int2(-1, 0), int2(2, 1), int2(0, 2), int2(1, -1)};
+		for (int k = 0; k < 4; k++) {
+			uint2 q = uint2(clamp(base + probes[k], int2(0), hi));
+			float diff = abs(float(vlD.read(q).a) - hd);
+			half x = half(min(diff / tolerance, 32.0));
+			half w = (0.45h * probeFade) / (1.0h + x * x * (1.0h + x));
+			if (w > 1e-4h) {
+				sum += vlT.read(q) * w;
+				wsum += w;
+			}
+		}
+		if (wsum >= 0.15h) return sum / wsum;
+	}
+	half4 mean = wsum > 1e-4h ? sum / wsum : bestC;
+	half blendMean = smoothstep(0.0h, 0.15h, wsum);
+	if (mode < 0.5 && hd > bestD + tolerance) return mix(half4(0.0h, 0.0h, 0.0h, 1.0h), mean, blendMean);
+	float mD = maxD;
 	if (mode > 0.5) {
 		half4 acc = 0.0h;
 		half bsum = 0.0h;
 		for (int j = 0; j <= 1; j++) {
 			for (int i = 0; i <= 1; i++) {
-				half4 s = vlT.read(uint2(clamp(base + int2(i, j), int2(0), hi)));
+				half4 s = sv[j * 2 + i];
 				half sd = j == 0 ? (i == 0 ? dd.w : dd.z) : (i == 0 ? dd.x : dd.y);
 				half bw = (i == 0 ? 1.0h - fr.x : fr.x) * (j == 0 ? 1.0h - fr.y : fr.y) + 1e-3h;
-				acc += half4(shadeVlScaled(s.rgb, (min(hd, mD) + 0.5h) / (min(sd, mD) + 0.5h), airNeg), s.a) * bw;
+				acc += half4(shadeVlScaled(s.rgb, half((min(hd, mD) + 0.5) / (min(float(sd), mD) + 0.5)), airNegCap), s.a) * bw;
 				bsum += bw;
 			}
 		}
-		return acc / bsum;
+		return mix(acc / bsum, mean, blendMean);
 	}
-	return half4(shadeVlScaled(bestC.rgb, (min(hd, mD) + 0.5h) / (min(bestD, mD) + 0.5h), airNeg), bestC.a);
+	return mix(half4(shadeVlScaled(bestC.rgb, half((min(hd, mD) + 0.5) / (min(bestD, mD) + 0.5)), airNegCap), bestC.a), mean, blendMean);
 }
 
 static inline float3 shadeWorldFromDepth(float2 uv, float d, constant ShadeFrame &f) {
@@ -185,9 +234,123 @@ static inline float3 shadeWorldFromDepth(float2 uv, float d, constant ShadeFrame
 	return w.xyz / w.w;
 }
 
+static inline float shadeL4(float2 a) { float2 q = a * a; return sqrt(sqrt(dot(q, q))); }
+static inline float3 shadeHazeSkyEnd(float3 ray, constant ShadeLook &L) {
+	float3 v = normalize(ray);
+	return v * (L.fogMisc.z / max(shadeL4(v.xz), 0.25));
+}
+static inline float3 shadeHazeBorderClamp(float3 p, constant ShadeLook &L) {
+	return p * min(1.0, L.fogMisc.z / max(shadeL4(p.xz), 1e-3));
+}
+static inline float shadeHazeBorderKeep(float3 p, constant ShadeLook &L) {
+	float Rb = L.fogMisc.z;
+	float loR = L.fogMisc.y * Rb;
+	if (dot(p.xz, p.xz) <= loR * loR) return 1.0;
+	return 1.0 - smoothstep(loR, Rb, shadeL4(p.xz));
+}
+
+static __attribute__((noinline)) float3 shadeAerialSunGlowCold(float3 wp, texture2d<half> skyLut, sampler lutS,
+                                                               constant ShadeFrame &f, constant ShadeLook &L) {
+	return shadeAerialSunGlow(wp, skyLut, lutS, f, L);
+}
+
+static __attribute__((noinline)) void shadeHazeTwoLayerCold(float2 uv, float d, float3 wp, float vlFarD, float vlNearW, float hazeNear,
+                                                            bool hazeFade, constant ShadeFrame &f, constant ShadeLook &L,
+                                                            thread float3 &T, thread float3 &S, thread float3 &U) {
+	float3 Tn = float3(1.0), Sn = float3(0.0), Un = float3(0.0);
+	if (d > 0.0 && dot(wp, wp) > hazeNear) {
+		Sn = shadeHazeInscatter(wp, f, L, 1.0, Tn, Un);
+		if (hazeFade) { float kk = shadeHazeBorderKeep(wp, L); Tn = mix(float3(1.0), Tn, kk); Sn *= kk; Un *= kk; }
+	}
+	float3 Tf = float3(1.0), Sf = float3(0.0), Uf = float3(0.0);
+	if (vlFarD > 0.0) {
+		float3 pf = shadeWorldFromDepth(uv, vlFarD, f);
+		if (dot(pf, pf) > hazeNear) {
+			Sf = shadeHazeInscatter(pf, f, L, 1.0, Tf, Uf);
+			if (hazeFade) { float kk = shadeHazeBorderKeep(pf, L); Tf = mix(float3(1.0), Tf, kk); Sf *= kk; Uf *= kk; }
+		}
+	}
+	T = mix(Tf, Tn, vlNearW);
+	S = mix(Sf, Sn, vlNearW);
+	U = mix(Uf, Un, vlNearW);
+}
+
+static __attribute__((noinline)) half4 shadeVlTwoLayerCold(texture2d<half> vlT, texture2d<half> vlD, float2 uv, float3 pNear, float vlFarD,
+                                                           float vlNearW, float maxD, float2 vlScale, float upMode, float tolScale,
+                                                           half airNegCap, bool airNegSky, constant ShadeFrame &f, thread float3 &pFar) {
+	float distNear = length(pNear);
+	bool farSky = vlFarD <= 0.0;
+	float distFar = 1e4;
+	pFar = float3(0.0);
+	if (!farSky) {
+		pFar = shadeWorldFromDepth(uv, vlFarD, f);
+		distFar = length(pFar);
+	}
+	half4 vNear = shadeVlUpsample(vlT, vlD, uv, distNear, maxD, vlScale, upMode, tolScale, airNegCap);
+	half4 vFar = shadeVlUpsample(vlT, vlD, uv, distFar, maxD, vlScale, upMode, tolScale, (!farSky || airNegSky) ? airNegCap : 1.0h);
+	return mix(vFar, vNear, half(vlNearW));
+}
+
+#ifdef SHADE_HAZE_EDGE
+static __attribute__((noinline)) void shadeHazeEdgeSlow(float2 uv, float2 dsize, uint2 t0, float4 dq, float4 wq, float hazeNear,
+                                                        bool skyHaze, bool hazeFade, constant ShadeFrame &f, constant ShadeLook &L,
+                                                        thread float3 &Ts, thread float3 &Ss, thread float3 &Us, thread float4 &dkq) {
+	uint2 t1 = t0 + 1u;
+	float3 vEdge = normalize(shadeViewRay(uv * 2.0 - 1.0, f.invViewProj));
+	float ycEdge = f.cameraBlock.y + f.cameraFract.y;
+	float nu = dot(vEdge, f.lightDirWorld.xyz);
+	float phR = 0.0596831 * (1.0 + nu * nu);
+	float phM = 0.8 * shadeHG(nu, SHADE_HAZE_MIE_G) + 0.2 * shadeHG(nu, -0.2);
+	float airSun = shadeAirSun(L);
+	float3 E = f.sunColor.rgb * (3.14159265 * airSun);
+	float3 skyE = f.ambientSky.rgb * (0.9 * shadeAirSky(L));
+	float glow = 1.0 + L.fogMisc.w;
+	float aM = L.fogM.w;
+	float msGain = L.user4.w > 0.0 ? L.user4.w : 1.0;
+	float aMScale = aM / (1.0 - 0.5 * aM);
+	float3 sR = (E * phR + skyE) * 2.0;
+	float3 sM = (E * phM * glow * msGain + skyE) * aMScale;
+	float3 sunR = E * (phR * 2.0), sunM = E * (phM * glow * msGain * aMScale);
+	float cave = (1.0 - airSun) * L.eye.x * f.ambientBlock.w;
+	Ts = 0.0; Ss = 0.0; Us = 0.0;
+	for (int k = 0; k < 4; k++) {
+		float3 Tk = float3(1.0), Sk = float3(0.0), Uk = float3(0.0);
+		uint2 tk = uint2(k & 1 ? t1.x : t0.x, k & 2 ? t1.y : t0.y);
+		float3 pk = float3(0.0);
+		bool eval = false;
+		if (dq[k] > 0.0) {
+			pk = shadeWorldFromDepth((float2(tk) + 0.5) / dsize, dq[k], f);
+			dkq[k] = length(pk);
+			if (skyHaze) pk = shadeHazeBorderClamp(pk, L);
+			eval = dot(pk, pk) > hazeNear;
+		} else if (skyHaze) {
+			pk = shadeHazeSkyEnd(shadeViewRay((float2(tk) + 0.5) / dsize * 2.0 - 1.0, f.invViewProj), L);
+			eval = true;
+		}
+		if (eval) {
+			float tLen = length(pk);
+			float dy = pk.y / max(tLen, 1e-4);
+			float dR = shadeLayerDepth(ycEdge, dy, tLen, L.fogMisc.x, L.fogR.w);
+			float dM = shadeLayerDepth(ycEdge, dy, tLen, L.fogM.z, L.fogM.y);
+			float3 tauR = L.fogR.rgb * dR;
+			float tauM = L.fogM.x * dM;
+			float3 tau = tauR + tauM;
+			Tk = exp(-tau);
+			float3 w = (1.0 - Tk) / max(tau, 1e-6);
+			Uk = w * (tauR * sunR + tauM * sunM);
+			Sk = w * (tauR * sR + tauM * sM) + (1.0 - Tk) * cave;
+			if (hazeFade && dq[k] > 0.0) { float kk = shadeHazeBorderKeep(pk, L); Tk = mix(float3(1.0), Tk, kk); Sk *= kk; Uk *= kk; }
+		}
+		Ts += Tk * wq[k];
+		Ss += Sk * wq[k];
+		Us += Uk * wq[k];
+	}
+}
+#endif
+
 template <bool DIMS, bool LEAN = false>
 static float3 shadeFinalScene(ShadeFsOut in, texture2d<half> scene, texture2d<half> bloom, depth2d<float> depth, texture2d<half> bloom0,
-                              texture2d<half> vlT, texture2d<half> vlD, constant ShadeFinalParams &P, constant ShadeFrame &f,
+                              texture2d<half> vlT, texture2d<half> vlD, texture2d<half> taaDepth, constant ShadeFinalParams &P, constant ShadeFrame &f,
                               constant ShadeLook &L, constant ShadeGpu &g, constant ShadeResources &sr, thread float &lum,
                               texture2d<half> skyLut, sampler lutS) {
 	uint2 px = uint2(in.position.xy);
@@ -195,18 +358,45 @@ static float3 shadeFinalScene(ShadeFsOut in, texture2d<half> scene, texture2d<ha
 	float2 dsize = P.r.x > 0.0 ? P.r.xy : float2(depth.get_width(), depth.get_height());
 	int rw = int(P.r.w);
 	float2 uv = (rw & 2) != 0 ? clamp(in.uv + 0.5 * f.jitter.xy, 0.0, 1.0) : in.uv;
+	const bool skyHaze = !LEAN && (L.tier.y & SHADE_FEATURE_HAZE) != 0 && f.flags.x == SHADE_DIM_OVERWORLD && f.fogColor.a < 0.5
+		&& L.user4.x > 0.5 && L.user4.x < 1.5 && L.fogMisc.z > 0.0;
+	const bool useTaaDepth = LEAN || (!DIMS && !skyHaze && (rw & 4) != 0);
+	float d = 0.0;
+	float vlNearW = 1.0;
+	float vlNearD = 0.0;
+	float vlFarD = 0.0;
 #ifdef SHADE_HAZE_EDGE
-	float2 tp = clamp(uv * dsize - 0.5, float2(0.0), dsize - 1.001);
-	uint2 t0 = uint2(tp);
-	float2 fw = tp - float2(t0);
-	constexpr sampler gatherClamp(coord::normalized, address::clamp_to_edge, filter::nearest);
-	float4 dg = depth.gather(gatherClamp, (float2(t0) + 1.0) / float2(depth.get_width(), depth.get_height()));
-	float4 dq = float4(dg.w, dg.z, dg.x, dg.y);
-	float d = fw.y >= 0.5 ? (fw.x >= 0.5 ? dq.w : dq.z) : (fw.x >= 0.5 ? dq.y : dq.x);
-#else
-	uint2 dpx = min(uint2(uv * dsize), uint2(dsize) - 1u);
-	float d = depth.read(dpx);
+	uint2 t0 = uint2(0);
+	float2 fw = float2(0.0);
+	float4 dq = float4(0.0);
 #endif
+	if (useTaaDepth) {
+		half4 td = taaDepth.read(px);
+		float vN = float(td.b), vF = float(td.a);
+		float wN = float(td.g);
+		bool nSky = vN > 60000.0;
+		bool fSky = vF > 60000.0;
+		float pz = f.proj[3][2], p2 = f.proj[2][2];
+		vlNearD = nSky ? 0.0 : (pz > 0.0 ? max(pz / max(vN, 0.01) - p2, 1e-6) : 0.0);
+		vlFarD = fSky ? 0.0 : (pz > 0.0 ? max(pz / max(vF, 0.01) - p2, 1e-6) : 0.0);
+		bool twoL = !nSky && wN > 0.015 && wN < 0.985 && (fSky || (vF > 8.0 && vF > vN * 1.20 + 0.5));
+		vlNearW = twoL ? wN : 1.0;
+		d = twoL ? vlNearD : (wN < 0.5 ? vlFarD : vlNearD);
+	} else {
+#ifdef SHADE_HAZE_EDGE
+		float2 tp = clamp(uv * dsize - 0.5, float2(0.0), dsize - 1.001);
+		t0 = uint2(tp);
+		fw = tp - float2(t0);
+		constexpr sampler gatherClamp(coord::normalized, address::clamp_to_edge, filter::nearest);
+		float4 dg = depth.gather(gatherClamp, (float2(t0) + 1.0) / float2(depth.get_width(), depth.get_height()));
+		dq = float4(dg.w, dg.z, dg.x, dg.y);
+		d = fw.y >= 0.5 ? (fw.x >= 0.5 ? dq.w : dq.z) : (fw.x >= 0.5 ? dq.y : dq.x);
+#else
+		uint2 dpx = min(uint2(uv * dsize), uint2(dsize) - 1u);
+		d = depth.read(dpx);
+#endif
+		vlNearD = d;
+	}
 	bool dims = DIMS && (L.tier.y & SHADE_FEATURE_DIMS) != 0 && L.dimTint.x > 0.0 && f.flags.x != SHADE_DIM_OVERWORLD;
 	uint2 sp = px;
 	if (dims && (L.tier.y & SHADE_FEATURE_SHIMMER) != 0 && shadeDimKind(L) == 1 && d > 0.0) {
@@ -229,45 +419,94 @@ static float3 shadeFinalScene(ShadeFsOut in, texture2d<half> scene, texture2d<ha
 	bool hazeEdge = false;
 	float4 dkq = float4(1e4), wqq = float4(0.0);
 	float3 sunGlow = float3(0.0);
+	bool hazeFade = hazeOn && L.user4.x > 1.5 && L.fogMisc.z > 0.0;
 #ifdef SHADE_HAZE_EDGE
 	if (hazeOn) {
-		uint2 t1 = t0 + 1u;
-		float dlo = min(min(dq.x, dq.y), min(dq.z, dq.w)), dhi = max(max(dq.x, dq.y), max(dq.z, dq.w));
-		if (dhi > 0.0 && (dlo <= 0.0 || dhi > dlo * 1.25)) {
-			float4 wq = float4((1.0 - fw.x) * (1.0 - fw.y), fw.x * (1.0 - fw.y), (1.0 - fw.x) * fw.y, fw.x * fw.y);
-			float3 Ts = 0.0, Ss = 0.0, Us = 0.0;
-			for (int k = 0; k < 4; k++) {
-				float3 Tk = float3(1.0), Sk = float3(0.0), Uk = float3(0.0);
-				if (dq[k] > 0.0) {
-					uint2 tk = uint2(k & 1 ? t1.x : t0.x, k & 2 ? t1.y : t0.y);
-					float3 pk = shadeWorldFromDepth((float2(tk) + 0.5) / dsize, dq[k], f);
-					if (dot(pk, pk) > hazeNear) Sk = shadeHazeInscatter(pk, f, L, 1.0, Tk, Uk);
-					dkq[k] = length(pk);
-				}
-				Ts += Tk * wq[k];
-				Ss += Sk * wq[k];
-				Us += Uk * wq[k];
+		if (useTaaDepth) {
+			if (vlNearW < 0.985) {
+				float3 S, U;
+				shadeHazeTwoLayerCold(uv, d, wp, vlFarD, vlNearW, hazeNear, hazeFade, f, L, T, S, U);
+				c = c * T + S * ex;
+				sunGlow = U * ex;
+			} else if (d > 0.0 && dot(wp, wp) > hazeNear) {
+				float3 U;
+				float3 S = shadeHazeInscatter(wp, f, L, 1.0, T, U);
+				if (hazeFade) { float kk = shadeHazeBorderKeep(wp, L); T = mix(float3(1.0), T, kk); S *= kk; U *= kk; }
+				c = c * T + S * ex;
+				sunGlow = U * ex;
 			}
-			T = Ts;
-			c = c * Ts + Ss * ex;
-			sunGlow = Us * ex;
-			hazeEdge = true;
-			wqq = wq;
-		} else if (d > 0.0 && dot(wp, wp) > hazeNear) {
-			float3 U;
-			float3 S = shadeHazeInscatter(wp, f, L, 1.0, T, U);
-			c = c * T + S * ex;
-			sunGlow = U * ex;
+		} else {
+			float dlo = min(min(dq.x, dq.y), min(dq.z, dq.w)), dhi = max(max(dq.x, dq.y), max(dq.z, dq.w));
+			float nearCut = f.proj[3][2] > 0.0 ? (f.proj[3][2] * (1.0 / 8.0) - f.proj[2][2]) : 1.0;
+			if (dhi > 0.0 && (dlo <= 0.0 || (dlo <= nearCut && dhi > dlo * 1.25))) {
+				float4 wq = float4((1.0 - fw.x) * (1.0 - fw.y), fw.x * (1.0 - fw.y), (1.0 - fw.x) * fw.y, fw.x * fw.y);
+				float dMinPos = min(min(dq.x > 0.0 ? dq.x : 2.0, dq.y > 0.0 ? dq.y : 2.0),
+				                    min(dq.z > 0.0 ? dq.z : 2.0, dq.w > 0.0 ? dq.w : 2.0));
+				if (dlo <= 0.0 && !skyHaze && (LEAN || P.a.x <= 0.0 || (int(P.a.y) & 1) == 0) && dhi <= dMinPos * 1.25) {
+					float wTerr = 0.0, dTerr = 0.0;
+					if (dq.x > 0.0) { wTerr += wq.x; dTerr += dq.x * wq.x; }
+					if (dq.y > 0.0) { wTerr += wq.y; dTerr += dq.y * wq.y; }
+					if (dq.z > 0.0) { wTerr += wq.z; dTerr += dq.z * wq.z; }
+					if (dq.w > 0.0) { wTerr += wq.w; dTerr += dq.w * wq.w; }
+					float dRep = wTerr > 1e-4 ? dTerr / wTerr : dhi;
+					vlNearW = wTerr;
+					vlNearD = dRep;
+					vlFarD = 0.0;
+					float3 pRep = shadeWorldFromDepth(uv, dRep, f);
+					if (dot(pRep, pRep) > hazeNear) {
+						float3 Tk, Uk;
+						float3 Sk = shadeHazeInscatter(pRep, f, L, 1.0, Tk, Uk);
+						if (hazeFade) { float kk = shadeHazeBorderKeep(pRep, L); Tk = mix(float3(1.0), Tk, kk); Sk *= kk; Uk *= kk; }
+						T = mix(float3(1.0), Tk, wTerr);
+						c = c * T + Sk * (wTerr * ex);
+						sunGlow = Uk * (wTerr * ex);
+					}
+				} else {
+					float3 Ts, Ss, Us;
+					shadeHazeEdgeSlow(uv, dsize, t0, dq, wq, hazeNear, skyHaze, hazeFade, f, L, Ts, Ss, Us, dkq);
+					T = Ts;
+					c = c * Ts + Ss * ex;
+					sunGlow = Us * ex;
+					hazeEdge = true;
+					wqq = wq;
+					float dSplit = dlo <= 0.0 ? 0.0 : sqrt(dlo * dhi);
+					float wN = 0.0, dN = 0.0, wF = 0.0, dF = 0.0;
+					if (dq.x > dSplit) { wN += wq.x; dN += dq.x * wq.x; } else { wF += wq.x; dF += dq.x * wq.x; }
+					if (dq.y > dSplit) { wN += wq.y; dN += dq.y * wq.y; } else { wF += wq.y; dF += dq.y * wq.y; }
+					if (dq.z > dSplit) { wN += wq.z; dN += dq.z * wq.z; } else { wF += wq.z; dF += dq.z * wq.z; }
+					if (dq.w > dSplit) { wN += wq.w; dN += dq.w * wq.w; } else { wF += wq.w; dF += dq.w * wq.w; }
+					vlNearW = wN;
+					vlNearD = wN > 1e-4 ? dN / wN : dhi;
+					vlFarD = dlo <= 0.0 ? 0.0 : (wF > 1e-4 ? dF / wF : dlo);
+				}
+			} else if (d > 0.0 && dot(wp, wp) > hazeNear) {
+				float3 U;
+				float3 S = shadeHazeInscatter(skyHaze ? shadeHazeBorderClamp(wp, L) : wp, f, L, 1.0, T, U);
+				if (hazeFade) { float kk = shadeHazeBorderKeep(wp, L); T = mix(float3(1.0), T, kk); S *= kk; U *= kk; }
+				c = c * T + S * ex;
+				sunGlow = U * ex;
+			} else if (skyHaze && d <= 0.0) {
+				float3 U;
+				float3 S = shadeHazeInscatter(shadeHazeSkyEnd(shadeViewRay(uv * 2.0 - 1.0, f.invViewProj), L), f, L, 1.0, T, U);
+				c = c * T + S * ex;
+				sunGlow = U * ex;
+			}
 		}
 	}
 #else
 	if (d > 0.0 && hazeOn) {
 		if (dot(wp, wp) > hazeNear) {
 			float3 U;
-			float3 S = shadeHazeInscatter(wp, f, L, 1.0, T, U);
+			float3 S = shadeHazeInscatter(skyHaze ? shadeHazeBorderClamp(wp, L) : wp, f, L, 1.0, T, U);
+			if (hazeFade) { float kk = shadeHazeBorderKeep(wp, L); T = mix(float3(1.0), T, kk); S *= kk; U *= kk; }
 			c = c * T + S * ex;
 			sunGlow = U * ex;
 		}
+	} else if (skyHaze) {
+		float3 U;
+		float3 S = shadeHazeInscatter(shadeHazeSkyEnd(shadeViewRay(uv * 2.0 - 1.0, f.invViewProj), L), f, L, 1.0, T, U);
+		c = c * T + S * ex;
+		sunGlow = U * ex;
 	}
 #endif
 	bool dhDrew = (int(P.r.w) & 1) != 0;
@@ -282,18 +521,28 @@ static float3 shadeFinalScene(ShadeFsOut in, texture2d<half> scene, texture2d<ha
 	}
 	if (DIMS && (L.tier.y & SHADE_FEATURE_MEDIA) != 0 && (f.flags.y == 2 || f.flags.y == 3)) c = shadeMedia(c, in.uv, d > 0.0 ? length(wp) : 1e4, f, sr.milkyWay);
 	float tv = 1.0;
+	bool vlEdge = vlNearW > 0.015 && vlNearW < 0.985;
+	bool vlFarSky = vlFarD <= 0.0;
 	if (P.v.x > 0.5) {
 		float2 vlScale = P.v.z > 0.0 ? P.v.zw : float2(1.0);
 		const int edgeFix = LEAN ? 0 : (P.a.x > 0.0 ? int(P.a.y) : 0);
 		const float upMode = LEAN ? 1.0 : P.q.y;
+		const bool airOn = P.a.x > 0.0;
+		const half airNegCap = LEAN ? 1.0h : (airOn ? max(half(abs(P.a.z)), 1.0h) : 1.0h);
+		const bool airNegSky = !LEAN && (edgeFix & 2) != 0;
+		float3 pNear = wp, pFar = float3(0.0);
+		if (vlEdge && !useTaaDepth) pNear = shadeWorldFromDepth(uv, vlNearD, f);
 		half4 v;
 		if (hazeEdge && (edgeFix & 1) != 0) {
+			if (vlEdge && !vlFarSky) pFar = shadeWorldFromDepth(uv, vlFarD, f);
 			v = 0.0h;
 			for (int k = 0; k < 4; k++) {
-				if (wqq[k] > 0.0) v += shadeVlUpsample(vlT, vlD, uv, dkq[k], P.v.y, vlScale, upMode, P.q.z, (edgeFix & 2) != 0) * half(wqq[k]);
+				if (wqq[k] > 0.0) v += shadeVlUpsample(vlT, vlD, uv, dkq[k], P.v.y, vlScale, upMode, P.q.z, (dkq[k] < 9000.0 || airNegSky) ? airNegCap : 1.0h) * half(wqq[k]);
 			}
+		} else if (vlEdge) {
+			v = shadeVlTwoLayerCold(vlT, vlD, uv, pNear, vlFarD, vlNearW, P.v.y, vlScale, upMode, P.q.z, airNegCap, airNegSky, f, pFar);
 		} else {
-			v = shadeVlUpsample(vlT, vlD, uv, d > 0.0 ? length(wp) : 1e4, P.v.y, vlScale, upMode, P.q.z, (edgeFix & 2) != 0);
+			v = shadeVlUpsample(vlT, vlD, uv, d > 0.0 ? length(wp) : 1e4, P.v.y, vlScale, upMode, P.q.z, (d > 0.0 || airNegSky) ? airNegCap : 1.0h);
 		}
 		tv = P.v.x > 1.5 ? 1.0 : float(v.a);
 		float3 lit = c * tv;
@@ -302,72 +551,101 @@ static float3 shadeFinalScene(ShadeFsOut in, texture2d<half> scene, texture2d<ha
 			float la = shadeLuma(max(add, 0.0)) / P.q.w;
 			add *= rsqrt(1.0 + la * la);
 		}
-		float3 lo = lit * (P.a.x > 0.0 && d > 0.0 ? P.a.x : 0.55);
-		if (P.a.z > 0.0 && P.a.x > 0.0 && d > 0.0) {
+		float3 loSky = lit * 0.55;
+		bool hasTerr = d > 0.0 || vlEdge;
+		float3 lo = (airOn && hasTerr) ? lit * P.a.x : loSky;
+		if (P.a.z > 0.0 && airOn && hasTerr) {
 			lo = max(lit - sunGlow * tv, 0.0);
-			if (any(add < -sunGlow * tv)) lo = max(lo - shadeAerialSunGlow(wp, skyLut, lutS, f, L) * (ex * tv), 0.0);
+			if (any(add < -sunGlow * tv)) {
+				float3 apG;
+				if (vlEdge) {
+					apG = shadeAerialSunGlowCold(pNear, skyLut, lutS, f, L) * vlNearW;
+					if (!vlFarSky) apG += shadeAerialSunGlowCold(pFar, skyLut, lutS, f, L) * (1.0 - vlNearW);
+				} else {
+					apG = shadeAerialSunGlowCold(wp, skyLut, lutS, f, L);
+				}
+				lo = max(lo - apG * (ex * tv), 0.0);
+			}
 		}
+		if (vlEdge && vlFarSky) lo = mix(loSky, lo, vlNearW);
 		c = max(lit + add, lo);
 	}
 	if (P.p.y > 0.5) {
 		float3 b = float3(bloom.sample(shadeLinearClamp, in.uv).rgb + bloom0.sample(shadeLinearClamp, in.uv).rgb * half(P.q.x)) * P.p.x;
-		float m = L.bloom.x + (d > 0.0 ? L.bloom.z * (1.0 - shadeLuma(T) * tv) : L.bloom.z * (0.25 + 0.75 * (1.0 - tv)));
+		float mSky = L.bloom.z * (0.25 + 0.75 * (1.0 - tv));
+		float mTerr = L.bloom.z * (1.0 - shadeLuma(T) * tv);
+		float m = L.bloom.x + ((vlEdge && vlFarSky) ? mix(mSky, mTerr, vlNearW) : (d > 0.0 ? mTerr : mSky));
 		c = mix(c, b, saturate(m));
 	}
-	lum = shadeLuma(c) / ex;
+	half3 ch = half3(min(max(c, 0.0), 60000.0));
+	half lch = shadeLumaH(ch);
+	lum = float(lch) / ex;
 	if (lum < 0.04 && L.grade1.w > 0.0) {
-		float rods = (1.0 - smoothstep(0.004, 0.04, lum)) * L.grade1.w;
-		c = mix(c, float3(shadeLuma(c)) * float3(0.72, 0.88, 1.3), rods);
+		half rods = half((1.0 - smoothstep(0.004, 0.04, lum)) * L.grade1.w);
+		ch = mix(ch, half3(lch) * half3(0.72h, 0.88h, 1.3h), rods);
+		lch = shadeLumaH(ch);
 	}
-	float2 r = (in.uv - 0.5) * float2(float(scene.get_width()) / float(scene.get_height()), 1.0);
-	float vr = pow(saturate(length(r) * 1.25), 2.4);
-	c *= 1.0 - L.user0.y * vr * (1.0 - 0.5 * saturate(shadeLuma(c) - 1.0));
-	float Y = shadeLuma(c);
-	float mx = max(max(c.r, c.g), c.b), mn = min(min(c.r, c.g), c.b);
-	float chroma = (mx - mn) / max(mx, 1e-4);
-	c = max(Y + (c - Y) * (1.0 + L.grade0.z * (1.0 - saturate(chroma / 0.6))), 0.0);
-	return c;
+	half2 rh = half2((in.uv - 0.5) * float2(float(scene.get_width()) / float(scene.get_height()), 1.0));
+	half vx = saturate(length(rh) * 1.25h);
+	half vr = (vx * vx) * (0.8h * sqrt(vx) + 0.2h);
+	half vig = 1.0h - half(L.user0.y) * vr * (1.0h - 0.5h * saturate(lch - 1.0h));
+	ch *= vig;
+	half Y = lch * vig;
+	half mx = max(max(ch.r, ch.g), ch.b), mn = min(min(ch.r, ch.g), ch.b);
+	half chroma = (mx - mn) / max(mx, 1e-4h);
+	ch = max(Y + (ch - Y) * (1.0h + half(L.grade0.z) * (1.0h - saturate(chroma * half(1.0 / 0.6)))), 0.0h);
+	return float3(ch);
+}
+
+static inline float3 shadeBlackFloor(float3 y, float phi) {
+	if (phi > 0.0 && any(y < 16.0 * phi)) y += phi * exp(-y / max(phi, 1e-6));
+	return y;
+}
+
+static inline half3 shadeLinearToSrgbFast(half3 y) {
+	half3 hi = 1.055h * exp2(log2(max(y, 1e-6h)) * half(1.0 / 2.4)) - 0.055h;
+	return select(hi, y * 12.92h, y <= 0.0031308h);
 }
 
 template <bool LEAN = false>
 static inline float3 shadeFinalEncode(float3 y, float4 position, constant ShadeFinalParams &P, constant ShadeLook &L, float lum) {
-	float phi = L.grade2.w;
-	if (any(y < 8.0 * phi)) y += phi * exp(-3.0 * y / max(phi, 1e-6));
-	float3 srgb = shadeLinearToSrgbExact(saturate(y));
-	float n0 = shadeNoise(position.xy, int(P.p.z)), n1 = shadeNoise(position.xy + 17.0, int(P.p.z) + 7);
-	srgb += (n0 + n1 - 1.0) * (L.output.z / 255.0);
-	if (!LEAN && P.p.w == 4.0) srgb = float3(saturate(log2(max(lum, 1e-6)) / 16.0 + 0.6));
-	return saturate(srgb);
+	y = shadeBlackFloor(y, L.grade2.w);
+	half3 srgb = shadeLinearToSrgbFast(half3(saturate(y)));
+	half n = half(shadeNoise(position.xy, int(P.p.z))) * 2.0h - 1.0h;
+	half tri = sign(n) * (1.0h - sqrt(max(1.0h - abs(n), 0.0h)));
+	srgb += tri * half(L.output.z / 255.0);
+	if (!LEAN && P.p.w == 4.0) srgb = half3(half(saturate(log2(max(lum, 1e-6)) / 16.0 + 0.6)));
+	return float3(saturate(srgb));
 }
 
 #define SHADE_FINAL_ARGS ShadeFsOut in [[stage_in]], texture2d<half> scene [[texture(0)]], texture2d<half> bloom [[texture(1)]], \
 	depth2d<float> depth [[texture(2)]], texture2d<half> bloom0 [[texture(3)]], texture2d<half> vlT [[texture(4)]], \
-	texture2d<half> vlD [[texture(5)]], constant ShadeFinalParams &P [[buffer(0)]], constant ShadeFrame &f [[buffer(16)]], \
+	texture2d<half> vlD [[texture(5)]], texture2d<half> taaDepth [[texture(6)]], constant ShadeFinalParams &P [[buffer(0)]], constant ShadeFrame &f [[buffer(16)]], \
 	constant ShadeLook &L [[buffer(17)]], constant ShadeGpu &g [[buffer(18)]], constant ShadeResources &sr [[buffer(19)]], \
 	texture2d<half> skyLut [[texture(17)]], sampler lutS [[sampler(13)]]
 
 template <bool DIMS, bool LEAN = false>
 static inline float4 shadeFinalSdr(ShadeFsOut in, texture2d<half> scene, texture2d<half> bloom, depth2d<float> depth, texture2d<half> bloom0,
-                                   texture2d<half> vlT, texture2d<half> vlD, constant ShadeFinalParams &P, constant ShadeFrame &f,
+                                   texture2d<half> vlT, texture2d<half> vlD, texture2d<half> taaDepth, constant ShadeFinalParams &P, constant ShadeFrame &f,
                                    constant ShadeLook &L, constant ShadeGpu &g, constant ShadeResources &sr, texture2d<half> skyLut, sampler lutS) {
 	float lum;
-	float3 c = shadeFinalScene<DIMS, LEAN>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, lum, skyLut, lutS);
+	float3 c = shadeFinalScene<DIMS, LEAN>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, lum, skyLut, lutS);
 	return float4(shadeFinalEncode<LEAN>(shadeDisplay(c, L), in.position, P, L, lum), 1.0);
 }
 
-fragment float4 shade_final(SHADE_FINAL_ARGS) { return shadeFinalSdr<false>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, skyLut, lutS); }
-fragment float4 shade_final_dims(SHADE_FINAL_ARGS) { return shadeFinalSdr<true>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, skyLut, lutS); }
-fragment float4 shade_final_lean(SHADE_FINAL_ARGS) { return shadeFinalSdr<false, true>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, skyLut, lutS); }
+fragment float4 shade_final(SHADE_FINAL_ARGS) { return shadeFinalSdr<false>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, skyLut, lutS); }
+fragment float4 shade_final_dims(SHADE_FINAL_ARGS) { return shadeFinalSdr<true>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, skyLut, lutS); }
+fragment float4 shade_final_lean(SHADE_FINAL_ARGS) { return shadeFinalSdr<false, true>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, skyLut, lutS); }
 
 struct ShadeFinalXdrOut { float4 sdr [[color(0)]]; half4 excess [[color(1)]]; };
 
 template <bool DIMS, bool LEAN = false>
 static inline ShadeFinalXdrOut shadeFinalXdr(ShadeFsOut in, texture2d<half> scene, texture2d<half> bloom, depth2d<float> depth,
-                                             texture2d<half> bloom0, texture2d<half> vlT, texture2d<half> vlD, constant ShadeFinalParams &P,
+                                             texture2d<half> bloom0, texture2d<half> vlT, texture2d<half> vlD, texture2d<half> taaDepth, constant ShadeFinalParams &P,
                                              constant ShadeFrame &f, constant ShadeLook &L, constant ShadeGpu &g, constant ShadeResources &sr,
                                              texture2d<half> skyLut, sampler lutS) {
 	float lum;
-	float3 c = shadeFinalScene<DIMS, LEAN>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, lum, skyLut, lutS);
+	float3 c = shadeFinalScene<DIMS, LEAN>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, lum, skyLut, lutS);
 	float3 y = shadeDisplay(c, L);
 	float lc = shadeLuma(c), h = 0.0, boost = 0.0;
 	float3 excess = float3(0.0);
@@ -388,31 +666,30 @@ static inline float3 shadeFullHdr(float3 scene, constant ShadeLook &L, constant 
 	c = shadeLottes(c, float4(L.tonemap.xy, P.x.zw));
 	float3 y = max(shadeRows(L.gradeOut, c), 0.0);
 	y = max(y * L.grade3.rgb + L.grade2.rgb, 0.0);
-	float phi = L.grade2.w;
-	if (any(y < 8.0 * phi)) y += phi * exp(-3.0 * y / max(phi, 1e-6));
+	y = shadeBlackFloor(y, L.grade2.w);
 	return y / max(1.0, max(max(y.r, y.g), y.b) / P.x.y);
 }
 
 template <bool DIMS, bool LEAN = false>
 static inline ShadeFinalXdrOut shadeFinalHdr(ShadeFsOut in, texture2d<half> scene, texture2d<half> bloom, depth2d<float> depth,
-                                             texture2d<half> bloom0, texture2d<half> vlT, texture2d<half> vlD,
+                                             texture2d<half> bloom0, texture2d<half> vlT, texture2d<half> vlD, texture2d<half> taaDepth,
                                              constant ShadeFinalParams &P, constant ShadeFrame &f, constant ShadeLook &L,
                                              constant ShadeGpu &g, constant ShadeResources &sr, texture2d<half> skyLut, sampler lutS) {
 	float lum;
-	float3 c = shadeFinalScene<DIMS, LEAN>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, lum, skyLut, lutS);
+	float3 c = shadeFinalScene<DIMS, LEAN>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, lum, skyLut, lutS);
 	ShadeFinalXdrOut o;
 	o.sdr = float4(shadeFinalEncode<LEAN>(shadeDisplay(c, L), in.position, P, L, lum), 0.0);
 	o.excess = half4(half3(shadeFullHdr(c, L, P)), 1.0h);
 	return o;
 }
 
-fragment ShadeFinalXdrOut shade_final_hdr(SHADE_FINAL_ARGS) { return shadeFinalHdr<false>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, skyLut, lutS); }
-fragment ShadeFinalXdrOut shade_final_hdr_dims(SHADE_FINAL_ARGS) { return shadeFinalHdr<true>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, skyLut, lutS); }
-fragment ShadeFinalXdrOut shade_final_hdr_lean(SHADE_FINAL_ARGS) { return shadeFinalHdr<false, true>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, skyLut, lutS); }
+fragment ShadeFinalXdrOut shade_final_hdr(SHADE_FINAL_ARGS) { return shadeFinalHdr<false>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, skyLut, lutS); }
+fragment ShadeFinalXdrOut shade_final_hdr_dims(SHADE_FINAL_ARGS) { return shadeFinalHdr<true>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, skyLut, lutS); }
+fragment ShadeFinalXdrOut shade_final_hdr_lean(SHADE_FINAL_ARGS) { return shadeFinalHdr<false, true>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, skyLut, lutS); }
 
-fragment ShadeFinalXdrOut shade_final_xdr(SHADE_FINAL_ARGS) { return shadeFinalXdr<false>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, skyLut, lutS); }
-fragment ShadeFinalXdrOut shade_final_xdr_dims(SHADE_FINAL_ARGS) { return shadeFinalXdr<true>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, skyLut, lutS); }
-fragment ShadeFinalXdrOut shade_final_xdr_lean(SHADE_FINAL_ARGS) { return shadeFinalXdr<false, true>(in, scene, bloom, depth, bloom0, vlT, vlD, P, f, L, g, sr, skyLut, lutS); }
+fragment ShadeFinalXdrOut shade_final_xdr(SHADE_FINAL_ARGS) { return shadeFinalXdr<false>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, skyLut, lutS); }
+fragment ShadeFinalXdrOut shade_final_xdr_dims(SHADE_FINAL_ARGS) { return shadeFinalXdr<true>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, skyLut, lutS); }
+fragment ShadeFinalXdrOut shade_final_xdr_lean(SHADE_FINAL_ARGS) { return shadeFinalXdr<false, true>(in, scene, bloom, depth, bloom0, vlT, vlD, taaDepth, P, f, L, g, sr, skyLut, lutS); }
 
 fragment float4 shade_bridge_encode(ShadeFsOut in [[stage_in]], texture2d<half> scene [[texture(0)]], constant ShadeLook &L [[buffer(17)]]) {
 	float3 c = float3(scene.read(uint2(in.position.xy)).rgb);
@@ -436,13 +713,15 @@ kernel void shade_histogram(texture2d<half> src [[texture(0)]], device ShadeGpu 
 	if (lid < 64) atomic_store_explicit(&bins[lid], 0u, memory_order_relaxed);
 	threadgroup_barrier(mem_flags::mem_threadgroup);
 	uint w = src.get_width(), h = src.get_height();
-	if (id.x < w && id.y < h) {
-		float ex = max(g.exposure.x, 1e-6);
-		float lum = float(shadeLumaH(src.read(id).rgb)) / ex;
-		float t = (log2(max(lum, 1e-7)) - SHADE_HIST_MIN) / (SHADE_HIST_MAX - SHADE_HIST_MIN);
+	uint phase = uint(g.scene.w) & 3u;
+	uint2 p = id * 2u + uint2(phase & 1u, (phase >> 1u) & 1u);
+	if (p.x < w && p.y < h) {
+		float logEx = log2(max(g.exposure.x, 1e-6));
+		float logLum = log2(max(float(shadeLumaH(src.read(p).rgb)), 1e-7)) - logEx;
+		float t = (logLum - SHADE_HIST_MIN) * (1.0 / (SHADE_HIST_MAX - SHADE_HIST_MIN));
 		uint bin = uint(clamp(t * 64.0, 0.0, 63.0));
-		float2 r = (float2(id) + 0.5) / float2(w, h) - 0.5;
-		float weight = exp(-dot(r, r) / 0.3);
+		float2 r = (float2(p) + 0.5) / float2(w, h) - 0.5;
+		float weight = exp(-dot(r, r) * (1.0 / 0.3));
 		atomic_fetch_add_explicit(&bins[bin], uint(weight * 16.0 + 0.5), memory_order_relaxed);
 	}
 	threadgroup_barrier(mem_flags::mem_threadgroup);

@@ -142,6 +142,7 @@ public final class OwnTerrain {
 	private OwnMesh[] slotMesh;
 	private byte[] compiled = new byte[0];
 	private int seamSerial;
+	private int translucentSections;
 	private int maxSlot = -1;
 	private long lists, args, tested, fat;
 	private long prevVis, curVis;
@@ -267,6 +268,7 @@ public final class OwnTerrain {
 	}
 
 	static final int RUN_INTS = 6;
+	private static final boolean POS_TABLE_STALE_TEST = Boolean.getBoolean("mcopt.own.int.posTableStaleTest");
 	private int posTableSynced;
 	private long posTableArena;
 	private static final String Q_POS_MODE = System.getProperty("mcopt.own.mesh.qpos", "false");
@@ -899,6 +901,14 @@ public final class OwnTerrain {
 			long old = this.arenaBuffer;
 			this.arenaAddress = OwnNative.contents(buffer);
 			this.arenaBuffer = buffer;
+			if (OwnPosTable.ON) System.out.println("mcopt-own: arena renewed" + (this.posTableArena == this.arenaAddress
+				? ", at the address the position table was last written at (" + this.posTableSynced + " entries; written again)" : ""));
+			if (POS_TABLE_STALE_TEST) {
+				this.posTableArena = this.arenaAddress;
+			} else {
+				this.posTableArena = 0;
+				this.posTableSynced = 0;
+			}
 			OwnNative.release(old);
 			this.posTableArena = 0;
 			return true;
@@ -1056,6 +1066,10 @@ public final class OwnTerrain {
 		return this.seamSerial;
 	}
 
+	public int translucentSections() {
+		return this.translucentSections;
+	}
+
 	public long frameNumber() {
 		return this.frame;
 	}
@@ -1189,6 +1203,10 @@ public final class OwnTerrain {
 	private void setSlot(int slot, @Nullable OwnMesh m, int x, int y, int z, int uploadMs) {
 		if (slot >= this.slotCap) this.growSlots(Integer.highestOneBit(slot) * 2);
 		OwnMesh old = this.slotMesh[slot];
+		if (old != m) {
+			if (old != null && old.layers[2] != null) this.translucentSections--;
+			if (m != null && m.layers[2] != null) this.translucentSections++;
+		}
 		boolean tieChange = OwnTieGroups.ON && old != m;
 		if (tieChange) {
 			if (old != null) {
@@ -1741,7 +1759,8 @@ public final class OwnTerrain {
 			});
 			this.rLists[i] = OwnNative.buffer(this.ctx, 4L * cap * 4, false);
 			this.rTested[i] = OwnNative.buffer(this.ctx, (long) cap * 4, false);
-			this.rFat[i] = OwnNative.buffer(this.ctx, FAT ? 4L * cap * 32 : QUADS_FATT ? (long) cap * 32 : 16, false);
+			this.rFat[i] = OwnNative.buffer(this.ctx, FAT ? 4L * cap * 32 : QUADS_FATT ? (long) cap * 32
+				: mcopt.metal.shade.terrain.ShadeTerrain.ON ? 32 : 16, false);
 		}
 		this.listCap = cap;
 		this.pickRing();
@@ -1996,7 +2015,7 @@ public final class OwnTerrain {
 			for (long b : new long[] {this.shLists[slot], this.shTested[slot], this.shFat[slot]}) if (b != 0) this.later(() -> OwnNative.release(b));
 			this.shLists[slot] = OwnNative.buffer(this.ctx, (long) SHADOW_LISTS * this.listCap * 4, false);
 			this.shTested[slot] = OwnNative.buffer(this.ctx, (long) this.listCap * 4, false);
-			this.shFat[slot] = OwnNative.buffer(this.ctx, FAT ? 4L * this.listCap * 32 : 16, false);
+			this.shFat[slot] = OwnNative.buffer(this.ctx, FAT ? 4L * this.listCap * 32 : 32, false);
 			if (this.shArgs[slot] == 0) this.shArgs[slot] = OwnNative.buffer(this.ctx, SHADOW_ARGS_BYTES, 2);
 			this.shCap[slot] = this.listCap;
 		}
@@ -2455,12 +2474,14 @@ public final class OwnTerrain {
 	public boolean drawTranslucent(CameraRenderState camera, long fadeMs, GpuSampler sampler, GpuTextureView atlas, List<SectionRenderDispatcher.RenderSection> visible) {
 		if (!TRANSLUCENT || !MetalBridge.inRenderPass(this.encoder)) return false;
 		if (PROBE_MS > 0 && (PROBE_MODES[this.probeMode].equals("notrans") || PROBE_MODES[this.probeMode].equals("skipall"))) return true;
-		if (mcopt.metal.shade.terrain.ShadeTerrain.ON && mcopt.metal.shade.Shade.on()) mcopt.metal.shade.terrain.ShadeTerrain.beforeTranslucent(this.encoder);
 		if (NO_FADE) fadeMs = 0;
 		int k = (int) (this.frame % FRAMES);
 		GpuBufferSlice projection = RenderSystem.getProjectionMatrixBuffer(), fog = RenderSystem.getShaderFog();
 		GpuBuffer globals = RenderSystem.getGlobalSettingsUniform();
-		if (projection == null || fog == null || globals == null) return false;
+		if (projection == null || fog == null || globals == null) {
+			if (mcopt.metal.shade.terrain.ShadeTerrain.ON && mcopt.metal.shade.Shade.on()) mcopt.metal.shade.terrain.ShadeTerrain.beforeTranslucent(this.encoder);
+			return false;
+		}
 		int n = 0;
 		int[] order = null;
 		int orderCount = 0;
@@ -2562,6 +2583,9 @@ public final class OwnTerrain {
 			if (fa != 0) tRdStart = MemoryUtil.memGetFloat(fa + fog.offset() + 24);
 		}
 		if (OwnFrag.FOG_LOG) this.tFogStat(camera, fog, order, orderCount, visible);
+		float wFar = !this.tHalfNow && !TFLAT && mcopt.metal.shade.terrain.ShadeTerrain.ON ? mcopt.metal.shade.terrain.ShadeTerrain.waterFar() : 0f;
+		boolean farOpen = wFar > 0f;
+		int farN = 0;
 		for (int i = order != null ? orderCount - 1 : visible.size() - 1; i >= 0; i--) {
 			int slot = order != null ? order[orderCount - 1 - i] : visible.get(i).index;
 			OwnMesh m = slot < this.slotCap ? this.slotMesh[slot] : null;
@@ -2589,6 +2613,13 @@ public final class OwnTerrain {
 			boolean filtered = TCULL && m.tUse;
 			int units = filtered ? m.fRecCount : m.tRecCount, first = filtered ? m.fRec : m.tRecStart;
 			if (this.tSortedNow) first = filtered ? (m.fsRec >= 0 ? m.fsRec : first) : (m.sRecStart >= 0 ? m.sRecStart : first);
+			if (farOpen && units > 0) {
+				long sa = this.master + (long) slot * SECTION_BYTES;
+				double ox = MemoryUtil.memGetInt(sa) - cx, oy = MemoryUtil.memGetInt(sa + 4) - cy, oz = MemoryUtil.memGetInt(sa + 8) - cz;
+				double dx = Math.max(0, Math.max(ox, -ox - 16)), dy = Math.max(0, Math.max(oy, -oy - 16)), dz = Math.max(0, Math.max(oz, -oz - 16));
+				if (dx * dx + dy * dy + dz * dz > (double) wFar * wFar) farN = at + units;
+				else farOpen = false;
+			}
 			if (this.tHalfNow && units > 0) {
 				long sa = this.master + (long) slot * SECTION_BYTES;
 				boolean lean = tNowMs - MemoryUtil.memGetInt(sa + 12) >= fadeMs;
@@ -2624,9 +2655,9 @@ public final class OwnTerrain {
 		else if (TOCC) this.tOccListedUnits[k] = 0;
 		long listBuffer = occ ? this.tOccOut[k] : this.tLists[k], argsBuffer = occ ? this.tOccArgs[k] : this.tArgs, argsAt = occ ? 0 : k * 64L;
 		MemoryUtil.memPutInt(args, TFLAT ? at * 6 : RUN * 6);
-		MemoryUtil.memPutInt(args + 4, TFLAT ? (at > 0 ? 1 : 0) : richN);
+		MemoryUtil.memPutInt(args + 4, TFLAT ? (at > 0 ? 1 : 0) : wFar > 0f ? at - farN : richN);
 		MemoryUtil.memPutInt(args + 32, RUN * 6);
-		MemoryUtil.memPutInt(args + 36, at - richN);
+		MemoryUtil.memPutInt(args + 36, wFar > 0f ? farN : at - richN);
 		MemoryUtil.memPutInt(args + 40, 0);
 		MemoryUtil.memPutInt(args + 44, 0);
 		MemoryUtil.memPutInt(args + 48, 0);
@@ -2634,6 +2665,7 @@ public final class OwnTerrain {
 		MemoryUtil.memPutInt(args + 12, 0);
 		MemoryUtil.memPutInt(args + 16, 0);
 		if (at == 0) return true;
+		if (mcopt.metal.shade.terrain.ShadeTerrain.ON && mcopt.metal.shade.Shade.on()) mcopt.metal.shade.terrain.ShadeTerrain.beforeTranslucent(this.encoder);
 		Matrix4f proj = new Matrix4f();
 		long pa = MetalBridge.bufferAddress(projection.buffer());
 		if (pa != 0) proj.setFromAddress(pa + projection.offset());
@@ -2661,6 +2693,13 @@ public final class OwnTerrain {
 				clip.getToAddress(d + 16);
 			}
 			int half = TPROBE == 8 ? 1 << 18 | 1 << 19 : this.tHalfNow ? 1 << 18 : 0;
+			if (wFar > 0f) {
+				OwnNative.draw(this.own, this.enc, 3 | half | mcopt.metal.shade.terrain.ShadeTerrain.K_WFAR | OwnFrag.tKind(), d, DRAW_FRAME_BYTES, this.arenaBuffer, this.tables[k],
+					this.recBuffer, this.tLists[k], this.tArgs, k * 64L + 32, u, MetalBridge.viewHandle(atlas), MetalBridge.samplerHandle(sampler), MetalBridge.viewHandle(light),
+					MetalBridge.samplerHandle(lightSampler), 0);
+				MemoryUtil.memPutInt(d, farN);
+				this.tsLeanUnits += farN;
+			}
 			if (richN > 0 || !leanPart)
 				OwnNative.draw(this.own, this.enc, 3 | half | OwnFrag.tKind(), d, DRAW_FRAME_BYTES, this.arenaBuffer, this.tables[k], this.recBuffer, listBuffer, argsBuffer, argsAt, u,
 					MetalBridge.viewHandle(atlas), MetalBridge.samplerHandle(sampler), MetalBridge.viewHandle(light), MetalBridge.samplerHandle(lightSampler),

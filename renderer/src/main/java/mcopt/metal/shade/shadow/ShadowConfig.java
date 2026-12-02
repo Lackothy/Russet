@@ -23,6 +23,9 @@ public final class ShadowConfig {
 	public static final float NEAR = clamp(floatProp("mcopt.shade.shadowNear", DIST / 4f), 4f, DIST);
 	public static final int FAR_EVERY = clamp(Integer.getInteger("mcopt.shade.shadowFarEvery", 4), 1, 64);
 	public static final double SUN_STEP_DEGREES = clamp(floatProp("mcopt.shade.shadowSunStep", 0.1f), 0f, 5f);
+	static boolean sunStepAdaptive() {
+		return mcopt.metal.shade.Live.b("mcopt.shade.shadowSunStepAdaptive", true);
+	}
 	public static final boolean CULL_LIGHT = !"camera".equals(System.getProperty("mcopt.shade.shadowCull", "light"));
 	public static final boolean ALL_FACES = "all".equals(System.getProperty("mcopt.shade.shadowFaces", "sun"));
 	public static final float BIAS_SLOPE = floatProp("mcopt.shade.shadowBias", 1.0f);

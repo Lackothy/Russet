@@ -47,6 +47,10 @@
 #define MCOPT_SHADE_VL
 
 constant bool VL_HDR [[function_constant(0)]];
+constant bool VL_FC_AIR_ONLY [[function_constant(1)]];
+constant bool VL_FC_FAR_ONLY [[function_constant(2)]];
+constant bool vlAirOnly = is_function_constant_defined(VL_FC_AIR_ONLY) && VL_FC_AIR_ONLY;
+constant bool vlFarOnlyFc = is_function_constant_defined(VL_FC_FAR_ONLY) && VL_FC_FAR_ONLY;
 
 struct VlParams {
 	float4 size;
@@ -80,13 +84,15 @@ struct VlParams {
 	float4 air5;
 	float4 air6;
 	float4 air7;
+	float4 air8;
+	float4 air9;
 };
 #define VL_GRID_X 64
 #define VL_GRID_Y 32
 #define VL_GRID_Z 64
 #define VL_GRID_TAPS 24
 #define VL_GRID_TAPS_UP 12
-#define VL_GRID_ROUNDS 4
+#define VL_GRID_ROUNDS 8
 #define VL_FAR_STEPS 8
 
 struct VlState { float4 canopy; };
@@ -191,41 +197,72 @@ kernel void vl_canopy(uint tid [[thread_index_in_threadgroup]], uint lane [[thre
 	}
 }
 
-static inline float vlGridTap(float3 q, constant ShadeFrame &f, depth2d_array<float> map) {
+static inline float vlGridTapClip(float3 h, depth2d_array<float> map) {
 	constexpr sampler cmpLin(coord::normalized, filter::linear, address::clamp_to_edge, compare_func::greater_equal);
-	float4 h = f.shadowViewProj[1] * float4(q, 1.0);
 	if (max(abs(h.x), abs(h.y)) >= 0.995 || h.z >= 1.0) return 1.0;
-	return h.z > 0.0 ? map.sample_compare(cmpLin, shadeShadowUV(h.xyz), 1u, h.z) : 0.0;
+	return h.z > 0.0 ? map.sample_compare(cmpLin, shadeShadowUV(h), 1u, h.z) : 0.0;
 }
 
-static inline float vlGridTapNear(float3 q, constant ShadeFrame &f, depth2d_array<float> map, float zB, float dmax) {
+static inline float vlGridTap(float3 q, constant ShadeFrame &f, depth2d_array<float> map) {
+	return vlGridTapClip((f.shadowViewProj[1] * float4(q, 1.0)).xyz, map);
+}
+
+static inline float vlGridTapNearClip(float3 h, depth2d_array<float> map, float zB, float dmax) {
 	constexpr sampler pt(filter::nearest, address::clamp_to_edge);
-	float4 h = f.shadowViewProj[1] * float4(q, 1.0);
 	if (max(abs(h.x), abs(h.y)) >= 0.995 || h.z >= 1.0) return 1.0;
 	if (h.z <= 0.0) return 0.0;
-	float4 d = map.gather(pt, shadeShadowUV(h.xyz), 1u);
+	float4 d = map.gather(pt, shadeShadowUV(h), 1u);
 	float4 near = select(float4(0.0), float4(1.0), d > h.z && (d - h.z) * zB < dmax);
 	return 1.0 - dot(near, float4(0.25));
 }
 
-kernel void vl_shade_grid(uint3 tid [[thread_position_in_grid]], constant ShadeFrame &f [[buffer(16)]], constant VlParams &p [[buffer(0)]],
+static inline float vlGridTapNear(float3 q, constant ShadeFrame &f, depth2d_array<float> map, float zB, float dmax) {
+	return vlGridTapNearClip((f.shadowViewProj[1] * float4(q, 1.0)).xyz, map, zB, dmax);
+}
+
+kernel void vl_shade_grid(uint3 tid [[thread_position_in_grid]], uint ltid [[thread_index_in_threadgroup]],
+                          constant ShadeFrame &f [[buffer(16)]], constant VlParams &p [[buffer(0)]],
                           depth2d_array<float> map [[texture(16)]], texture3d<half, access::write> grid [[texture(0)]]) {
+	threadgroup float3 tgOff[VL_GRID_TAPS];
+	threadgroup float3 tgExtent;
+	float r = p.grid2.w;
+	if (ltid < VL_GRID_TAPS) {
+		float3 u = fract(0.5 + float(ltid) * float3(0.8191725134, 0.6710436067, 0.5497004779));
+		float3 wOff = float3((u.x * 2.0 - 1.0) * r, 0.5 + u.y * (r - 0.5), (u.z * 2.0 - 1.0) * r);
+		tgOff[ltid] = (f.shadowViewProj[1] * float4(wOff, 0.0)).xyz;
+	}
+	if (ltid == 0u) {
+		float3 ax = abs(f.shadowViewProj[1][0].xyz), ay = abs(f.shadowViewProj[1][1].xyz), az = abs(f.shadowViewProj[1][2].xyz);
+		tgExtent = (ax + ay + az) * r;
+	}
+	threadgroup_barrier(mem_flags::mem_threadgroup);
 	uint3 gid = p.air4.w < 0.0 ? tid : uint3(tid.x, tid.y, tid.z * VL_GRID_ROUNDS + uint(p.air4.w));
 	if (gid.x >= VL_GRID_X || gid.y >= VL_GRID_Y || gid.z >= VL_GRID_Z) return;
-	float3 c = p.grid.xyz + (float3(gid) + 0.5) * p.grid.w;
-	float r = p.grid2.w;
-	float lit = 0.0;
+	uint3 dst = (gid + uint3(p.grid2.xyz)) % uint3(VL_GRID_X, VL_GRID_Y, VL_GRID_Z);
 	if (f.flags.z == 0) {
-		lit = float(VL_GRID_TAPS);
-	} else {
-		for (int k = 0; k < VL_GRID_TAPS; k++) {
-			float3 u = fract(0.5 + float(k) * float3(0.8191725134, 0.6710436067, 0.5497004779));
-			lit += vlGridTap(c + float3((u.x * 2.0 - 1.0) * r, 0.5 + u.y * (r - 0.5), (u.z * 2.0 - 1.0) * r), f, map);
-		}
+		grid.write(half4(1.0h), dst);
+		return;
 	}
-	float share = lit / float(VL_GRID_TAPS);
+	float3 c = p.grid.xyz + (float3(gid) + 0.5) * p.grid.w;
+	float3 hC = (f.shadowViewProj[1] * float4(c, 1.0)).xyz;
+	if (abs(hC.x) >= 0.995 + tgExtent.x || abs(hC.y) >= 0.995 + tgExtent.y || hC.z >= 1.0 + tgExtent.z) {
+		grid.write(half4(1.0h), dst);
+		return;
+	}
+	float lit = 0.0;
+	for (int k = 0; k < 8; k++) lit += vlGridTapClip(hC + tgOff[k], map);
+	float share;
+	if (lit >= 7.999) {
+		grid.write(half4(1.0h), dst);
+		return;
+	} else if (lit <= 0.001) {
+		share = 0.0;
+	} else {
+		for (int k = 8; k < VL_GRID_TAPS; k++) lit += vlGridTapClip(hC + tgOff[k], map);
+		share = lit / float(VL_GRID_TAPS);
+	}
 	float up = p.look2.y, rUp = p.air5.w > 0.0 ? p.air5.w : r;
-	if (up > r && f.flags.z != 0 && share < 0.999) {
+	if (up > r && share < 0.999) {
 		float open = 0.0;
 		int cols = min(int(p.air6.x), 12);
 		if (cols > 0) {
@@ -233,14 +270,19 @@ kernel void vl_shade_grid(uint3 tid [[thread_position_in_grid]], constant ShadeF
 			float rho = cols == 1 ? 0.0 : p.air6.z > 0.0 ? p.air6.z : 0.75 * rUp, lo = p.air7.x > 0.0 ? p.air7.x : r;
 			float3 m2 = float3(f.shadowViewProj[1][0][2], f.shadowViewProj[1][1][2], f.shadowViewProj[1][2][2]);
 			float zB = 1.0 / max(length(m2), 1e-6), dmax = p.air7.y;
+			float3 colY = f.shadowViewProj[1][1].xyz;
 			for (int i = 0; i < cols; i++) {
-				float a = (float(i) + 0.5) * (6.2831853 / float(cols));
-				float2 o = float2(cos(a), sin(a)) * rho;
+				float3 hBase = hC;
+				if (cols > 1) {
+					float a = (float(i) + 0.5) * (6.2831853 / float(cols));
+					float2 o = float2(cos(a), sin(a)) * rho;
+					hBase += f.shadowViewProj[1][0].xyz * o.x + f.shadowViewProj[1][2].xyz * o.y;
+				}
 				float col = 1.0;
 				for (int j = 0; j < taps && col > 0.02; j++) {
 					float s = float(j) / float(taps - 1);
-					float3 q = c + float3(o.x, lo + s * s * (up - lo), o.y);
-					col = min(col, dmax > 0.0 ? vlGridTapNear(q, f, map, zB, dmax) : vlGridTap(q, f, map));
+					float3 hq = hBase + colY * (lo + s * s * (up - lo));
+					col = min(col, dmax > 0.0 ? vlGridTapNearClip(hq, map, zB, dmax) : vlGridTapClip(hq, map));
 				}
 				open += col;
 			}
@@ -262,7 +304,7 @@ kernel void vl_shade_grid(uint3 tid [[thread_position_in_grid]], constant ShadeF
 		}
 		share = max(share, smoothstep(p.look2.z, p.look2.w, open));
 	}
-	grid.write(half4(half(share)), (gid + uint3(p.grid2.xyz)) % uint3(VL_GRID_X, VL_GRID_Y, VL_GRID_Z));
+	grid.write(half4(half(share)), dst);
 }
 
 static inline float vlMistDensity(float t, float y, constant VlParams &p) {
@@ -282,6 +324,7 @@ static inline float vlMistDepth(float3 dir, float D, constant VlParams &p) {
 struct VlMarchOut {
 	half4 light [[color(0)]];
 	half sky [[color(1)]];
+	half od [[color(2)]];
 };
 
 fragment VlMarchOut vl_march(VlOut in [[stage_in]], constant ShadeFrame &f [[buffer(16)]], constant VlParams &p [[buffer(0)]],
@@ -302,83 +345,114 @@ fragment VlMarchOut vl_march(VlOut in [[stage_in]], constant ShadeFrame &f [[buf
 	float mu = dot(dir, L);
 	float canopy = p.gate.z >= 0.0 ? p.gate.z : max(st.canopy.x, p.tune.x);
 	float3 scatter = float3(0.0);
-	bool underwater = p.water2.y > 0.5;
+	float od = 0.0;
+	bool underwater = !vlAirOnly && p.water2.y > 0.5;
 	int n = int(p.shape.z);
-	float3 c0o = (f.shadowViewProj[0] * float4(0.0, 0.0, 0.0, 1.0)).xyz, c0d = (f.shadowViewProj[0] * float4(dir, 0.0)).xyz;
+	bool farOnly = vlFarOnlyFc || (int(p.sunPx.w) & 64) != 0;
+	float3 c0o = vlFarOnlyFc ? float3(0.0) : (f.shadowViewProj[0] * float4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float3 c0d = vlFarOnlyFc ? float3(0.0) : (f.shadowViewProj[0] * float4(dir, 0.0)).xyz;
 	float3 c1o = (f.shadowViewProj[1] * float4(0.0, 0.0, 0.0, 1.0)).xyz, c1d = (f.shadowViewProj[1] * float4(dir, 0.0)).xyz;
 	bool shadows = f.flags.z != 0;
-	bool farOnly = (int(p.sunPx.w) & 64) != 0;
 	float softR = p.tune2.z;
 	float2 o0a = 0.0, o0b = 0.0, o1a = 0.0, o1b = 0.0;
 	float softRot = 0.0;
+	float2 softCs = float2(1.0, 0.0);
 	if (softR > 0.0) {
 		float3 e1 = normalize(abs(L.y) < 0.95 ? cross(L, float3(0.0, 1.0, 0.0)) : cross(L, float3(1.0, 0.0, 0.0)));
 		float3 e2 = cross(L, e1);
-		o0a = (f.shadowViewProj[0] * float4(e1 * softR, 0.0)).xy;
-		o0b = (f.shadowViewProj[0] * float4(e2 * softR, 0.0)).xy;
+		if (!vlFarOnlyFc) {
+			o0a = (f.shadowViewProj[0] * float4(e1 * softR, 0.0)).xy;
+			o0b = (f.shadowViewProj[0] * float4(e2 * softR, 0.0)).xy;
+		}
 		o1a = (f.shadowViewProj[1] * float4(e1 * softR, 0.0)).xy;
 		o1b = (f.shadowViewProj[1] * float4(e2 * softR, 0.0)).xy;
 		softRot = 6.2831853 * vlNoise(in.position.xy + 29.0, p.temporal.z);
+		softCs = float2(cos(softRot), sin(softRot));
 	}
 	ShadeCloudRay cloudRay = {};
-	bool vlClouds = VL_HDR && !shadeCloudDev(sl, SHADE_CLOUD_DEV_NO_VL);
+	bool vlClouds = VL_HDR && sl.clouds0.z > 0.0 && !shadeCloudDev(sl, SHADE_CLOUD_DEV_NO_VL);
 	int cloudEvery = VL_HDR && shadeCloudDev(sl, SHADE_CLOUD_DEV_OLD_VL) ? 1 : 2;
 	int cloudAt = -8;
 	float cloudHeld = 1.0;
-	if (VL_HDR) cloudRay = shadeCloudRay(dir, sl);
+	if (vlClouds) cloudRay = shadeCloudRay(dir, sl);
+	half skyT = d <= 0.0 ? (VL_HDR && !shadeCloudDev(sl, SHADE_CLOUD_DEV_NO_VL) ? half(shadeCloudsScreen(dir, sl, sr.cloudScreen).a) : 1.0h) : 0.0h;
 
-	if (VL_HDR && !underwater && p.air.x > 0.5) {
+	if (VL_HDR && (vlAirOnly || (!underwater && p.air.x > 0.5))) {
 		float yc = f.cameraBlock.y + f.cameraFract.y;
 		float3 sigR = sl.fogR.rgb;
-		float hR = sl.fogR.w, y0R = sl.fogMisc.x;
-		float sigM = sl.fogM.x, hM = sl.fogM.y, y0M = sl.fogM.z, alM = sl.fogM.w;
+		float invHR = 1.442695 / max(sl.fogR.w, 1e-4), y0R = sl.fogMisc.x;
+		float sigM = sl.fogM.x, hM = sl.fogM.y, invHM = 1.442695 / max(hM, 1e-4), y0M = sl.fogM.z, alM = sl.fogM.w;
 		float local = p.light.w;
 		bool skyPx = d <= 0.0;
 		constexpr sampler gridLin(filter::linear, address::repeat);
 		float3 gridSpan = p.grid.w * float3(VL_GRID_X, VL_GRID_Y, VL_GRID_Z);
+		float3 invGridSpan = 1.0 / gridSpan;
 		float3 gridWrap = p.grid2.xyz / float3(VL_GRID_X, VL_GRID_Y, VL_GRID_Z);
 		float litK = 1.0 / max(p.air3.y - p.air3.x, 1e-3);
 		float D = min(dist, p.air2.x);
 		int na = clamp(int(p.air.y + p.air.z * D), 2, int(max(p.air.w, 2.0)));
 		float invN = 1.0 / float(na);
+		float lin = saturate(p.air8.x);
 		float trans = 1.0, mistAll = 0.0, mistLit = 0.0, forestLit = 0.0, forestAll = 0.0;
+		float forestOD = 0.0, mistOD = 0.0;
 		float hazeAll = 0.0, hazeLit = 0.0;
 		float apAll = 0.0, apLit = 0.0;
 		float lumR = dot(sigR, float3(0.2126, 0.7152, 0.0722));
 		float prevB = 0.0;
+		float forestCanopyK = mix(p.air5.z, 1.0, saturate(canopy));
+		bool skyForestOnly = skyPx && p.air2.y == 0.0 && p.air8.y <= 0.0;
 		float tStop = D;
 		if (skyPx && p.air6.w > 0.0 && p.air2.y == 0.0 && p.air4.x <= 0.0) {
 			float3 ex = select(-p.grid.xyz, p.grid.xyz + gridSpan, dir > 0.0) / max(abs(dir), 1e-6);
-			tStop = min(min(ex.x, min(ex.y, ex.z)) + 1.0, D);
-			if (p.air5.y > p.air5.x) tStop = min(tStop, p.air5.y);
-			if (local <= 0.0) tStop = 0.0;
+			float tGrid = local > 0.0 ? min(min(ex.x, min(ex.y, ex.z)) + 1.0, D) : 0.0;
+			if (p.air5.y > p.air5.x) tGrid = min(tGrid, p.air5.y);
+			if (p.air8.y <= 0.0) {
+				tStop = tGrid;
+			} else if (dir.y > 1e-4) {
+				float tMist = max((y0M + 8.5 * hM - yc) / dir.y, 0.0);
+				tStop = min(max(tGrid, tMist), D);
+			}
 		}
+		const float2 gStep = float2(-0.73736888, 0.67549029);
+		float2 rot = softCs;
+		float rFrac = fract(0.5 * 0.618034 + softRot);
 		for (int i = 0; i < na; i++) {
 			float u1 = float(i + 1) * invN, u = (float(i) + xi) * invN;
-			float b1 = D * u1 * u1, t = D * u * u, dt = b1 - prevB;
+			float b1 = D * u1 * mix(u1, 1.0, lin), t = D * u * mix(u, 1.0, lin), dt = b1 - prevB;
 			if (t > tStop) break;
 			prevB = b1;
 			float y = yc + dir.y * t;
-			float fR = exp(-max(y - y0R, 0.0) / hR);
-			float dM = sigM * exp(-max(y - y0M, 0.0) / hM);
+			float fR = float(exp2(half(-max(y - y0R, 0.0) * invHR)));
+			float dM = sigM * float(exp2(half(-max(y - y0M, 0.0) * invHM)));
 			float dF = 0.0;
 			if (local > 0.0) {
-				float3 g = (dir * t - p.grid.xyz) / gridSpan;
+				float3 g = (dir * t - p.grid.xyz) * invGridSpan;
 				float3 edge = min(g, 1.0 - g) * gridSpan;
 				float inGrid = saturate(min(edge.x, min(edge.y, edge.z)) * 0.125);
 				float shade = p.air4.x;
 				if (inGrid > 0.0) shade = mix(p.air4.x, max(saturate((p.air3.y - float(shadeGrid.sample(gridLin, g + gridWrap).r)) * litK), p.air4.x), inGrid);
-				dF = local * shade * (p.air3.z > 0.0 ? saturate(t / p.air3.z) : 1.0);
+				dF = local * shade * (p.air3.z > 0.0 ? saturate(t / p.air3.z) : 1.0) * forestCanopyK;
 				if (p.air5.y > p.air5.x) dF *= 1.0 - smoothstep(p.air5.x, p.air5.y, t);
-				dF *= mix(p.air5.z, 1.0, saturate(canopy));
 			}
 			float ext = lumR * fR + dM + dF * p.mist.w;
-			float3 q0 = c0o + c0d * t, q1 = c1o + c1d * t;
+			half midT = exp2(half(-0.7213475 * ext * dt));
+			half stepT = midT * midT;
+			if (skyForestOnly && dF <= 0.0) {
+				trans *= float(stepT);
+				if (softR > 0.0) {
+					rot = float2(rot.x * gStep.x - rot.y * gStep.y, rot.x * gStep.y + rot.y * gStep.x);
+					rFrac = fract(rFrac + 0.618034);
+				}
+				continue;
+			}
+			float3 q0 = vlFarOnlyFc ? float3(0.0) : (c0o + c0d * t);
+			float3 q1 = c1o + c1d * t;
 			if (softR > 0.0) {
-				float a = softRot + 2.3999632 * float(i), r = sqrt(fract((float(i) + 0.5) * 0.618034 + softRot));
-				float2 cs = float2(cos(a), sin(a)) * r;
-				q0.xy += o0a * cs.x + o0b * cs.y;
+				float2 cs = rot * sqrt(rFrac);
+				if (!vlFarOnlyFc) q0.xy += o0a * cs.x + o0b * cs.y;
 				q1.xy += o1a * cs.x + o1b * cs.y;
+				rot = float2(rot.x * gStep.x - rot.y * gStep.y, rot.x * gStep.y + rot.y * gStep.x);
+				rFrac = fract(rFrac + 0.618034);
 			}
 			float v = shadows ? vlShadow(map, cmp, q0, q1, farOnly) : 1.0;
 			if (vlClouds && v > 0.0) {
@@ -388,8 +462,7 @@ fragment VlMarchOut vl_march(VlOut in [[stage_in]], constant ShadeFrame &f [[buf
 				}
 				v *= cloudHeld;
 			}
-			float stepT = exp(-ext * dt);
-			float seg = trans * (1.0 - stepT) / max(ext, 1e-9);
+			float seg = trans * float(midT) * dt;
 			float segR = fR * seg;
 			hazeAll += segR;
 			hazeLit += v * segR;
@@ -399,7 +472,9 @@ fragment VlMarchOut vl_march(VlOut in [[stage_in]], constant ShadeFrame &f [[buf
 			apLit += v * dt;
 			forestLit += v * dF * seg;
 			forestAll += dF * seg;
-			trans *= stepT;
+			forestOD += dF * dt;
+			mistOD += dM * dt;
+			trans *= float(stepT);
 		}
 		float3 hA = hazeAll * sigR, hL = hazeLit * sigR;
 		float phR = 0.0596831 * (1.0 + mu * mu);
@@ -409,6 +484,13 @@ fragment VlMarchOut vl_march(VlOut in [[stage_in]], constant ShadeFrame &f [[buf
 		float3 shadowed = E * ((hL - hA) * (phR * 2.0) + (mistLit - mistAll) * (phM * glow * alM / (1.0 - 0.5 * alM)));
 		if (!skyPx && apLit < apAll * 0.999) shadowed -= shadeAerialSunGlow(dir * dist, skyLut, lutS, f, sl) * ((apAll - apLit) / apAll);
 		if (skyPx) shadowed *= p.air2.y;
+		float skyMistK = p.air8.y;
+		if (skyPx && skyMistK > 0.0 && p.air9.x < 1.0 && VL_HDR && !shadeCloudDev(sl, SHADE_CLOUD_DEV_NO_VL))
+			skyMistK *= mix(max(p.air9.x, 0.0), 1.0, float(skyT));
+		if (skyPx && skyMistK > 0.0) {
+			float kM = alM / (1.0 - 0.5 * alM);
+			shadowed += skyMistK * (E * (mistLit * (phM * glow * kM)) + f.ambientSky.rgb * (0.9 * shadeAirSky(sl) * kM * mistAll));
+		}
 		float phF = 0.0, octave = 1.0, aniso = 1.0;
 		if (p.air4.y > 0.0) {
 			phF = 1.875 * ((1.0 - p.air4.z) * vlHG(mu, p.air4.y) + p.air4.z * 0.0795775);
@@ -421,7 +503,9 @@ fragment VlMarchOut vl_march(VlOut in [[stage_in]], constant ShadeFrame &f [[buf
 		}
 		float3 forest = p.light.rgb * (3.14159265 * phF * glow) * forestLit + f.ambientSky.rgb * (0.9 * p.air3.w * shadeAirSky(sl)) * forestAll;
 		scatter = shadowed * p.air2.z + forest * (p.air2.w * p.shape.x);
-	} else if (!underwater) {
+		od = forestOD * abs(p.air8.z);
+		if (skyPx && skyMistK > 0.0 && p.air8.z != 0.0) od += skyMistK * mistOD;
+	} else if (!vlAirOnly && !underwater) {
 		float D = min(dist, p.shape.y);
 		float mist = p.medium.y;
 		float local = p.light.w * canopy;
@@ -499,7 +583,7 @@ fragment VlMarchOut vl_march(VlOut in [[stage_in]], constant ShadeFrame &f [[buf
 		float k = mix(p.tune.z, p.carve.x, sunward);
 		sumLocal = max(sumLocal - k * sumLocalAll, 0.0) / (1.0 - k);
 		scatter = p.light.rgb * (3.14159265 * vlPhase(mu, p) * (openPart * p.gate.x + sumLocal * p.gate.y) * p.shape.x);
-	} else {
+	} else if (!vlAirOnly) {
 		float D = min(dist, p.water2.z);
 		float3 ext = p.water.rgb;
 		float3 sum = float3(0.0), sumAll = float3(0.0);
@@ -530,14 +614,15 @@ fragment VlMarchOut vl_march(VlOut in [[stage_in]], constant ShadeFrame &f [[buf
 		scatter = p.light.rgb * sum * (p.water.w * 3.14159265 * phase * p.shape.x) * float(L.y > 0.0);
 	}
 
-	half skyT = d <= 0.0 ? (VL_HDR && !shadeCloudDev(sl, SHADE_CLOUD_DEV_NO_VL) ? half(shadeCloudsScreen(dir, sl, sr.cloudScreen).a) : 1.0h) : 0.0h;
-	if (p.crep.x > 0.0 && p.crep.z > 0.0 && !underwater && p.temporal.y < 0.5 && (d <= 0.0 || !VL_HDR || p.look2.x != 0.0)) {
+	if (p.crep.x > 0.0 && p.crep.z > 0.0 && mu > 0.02 && !underwater && p.temporal.y < 0.5 && (d <= 0.0 || !VL_HDR || p.look2.x != 0.0)) {
 		float2 toV = (p.sunPx.xy - fpos) / scale, fv = in.position.xy;
 		float2 prevLiveV = p.carve.z > 0.0 ? p.carve.zw * float2(prevSky.get_width(), prevSky.get_height()) : p.size.xy;
 		float2 liveV = p.size.xy;
+		bool maskValid = true;
 		if (p.air7.w > 0.0) {
 			float4 pcP = f.prevViewProj * float4(dir, 0.0), pcS = f.prevViewProj * float4(L, 0.0);
-			if (pcP.w > 1e-4 && pcS.w > 1e-4) {
+			maskValid = pcP.w > 1e-4 && pcS.w > 1e-4;
+			if (maskValid) {
 				fv = (pcP.xy / pcP.w * 0.5 + 0.5) * prevLiveV;
 				toV = (pcS.xy / pcS.w * 0.5 + 0.5) * prevLiveV - fv;
 				liveV = prevLiveV;
@@ -554,12 +639,14 @@ fragment VlMarchOut vl_march(VlOut in [[stage_in]], constant ShadeFrame &f [[buf
 		for (int k = 0; k < taps; k++) {
 			float s = (float(k) + xc) / float(taps);
 			float2 q = fv + toV * (s * s);
-			if (all(q >= 0.0) && all(q < liveV)) {
-				float m = smoothTaps ? float(prevSky.sample(maskLin, clamp(q, 0.5, liveV - 0.5) * maskTexel).r)
-				                     : float(prevSky.read(uint2(q)).r);
-				open += m * w;
-				if (k >= kFar) openFar += m * w;
+			float m = 1.0;
+			if (maskValid && all(q >= 0.0) && all(q < liveV)) {
+				m = float(prevSky.sample(maskLin, clamp(q, 0.5, liveV - 0.5) * maskTexel).r);
+				float2 edge = min(q, liveV - q);
+				m = mix(1.0, m, smoothstep(0.0, 4.0, min(edge.x, edge.y)));
 			}
+			open += m * w;
+			if (k >= kFar) openFar += m * w;
 			wsum += w;
 			if (k >= kFar) wFar += w;
 			w *= 0.92;
@@ -582,6 +669,7 @@ fragment VlMarchOut vl_march(VlOut in [[stage_in]], constant ShadeFrame &f [[buf
 	VlMarchOut o;
 	o.light = half4(half3(clamp(scatter, -30000.0, 30000.0)), half(dist));
 	o.sky = skyT;
+	o.od = half(min(od, 30.0));
 	return o;
 }
 
@@ -595,11 +683,12 @@ static inline half4 vlTemporalRaw(VlOut in, constant ShadeFrame &f, constant VlP
 	float wsum = 2.0;
 	float3 mn = float3(c.rgb), mx = mn;
 	const int2 taps[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
+	float spatial = p.air8.w;
 	for (int k = 0; k < 4; k++) {
 		half4 s = raw.read(uint2(clamp(px + taps[k], int2(0), hi)));
 		float w = exp(-abs(float(s.a) - d) / (0.03 * d + 0.3));
-		sum += float3(s.rgb) * w;
-		wsum += w;
+		sum += float3(s.rgb) * (w * spatial);
+		wsum += w * spatial;
 		if (w > 0.35) {
 			mn = min(mn, float3(s.rgb));
 			mx = max(mx, float3(s.rgb));
@@ -686,7 +775,175 @@ fragment half4 vl_temporal(VlOut in [[stage_in]], constant ShadeFrame &f [[buffe
 struct VlFoldOut {
 	half4 history [[color(0)]];
 	half4 lightT [[color(1)]];
+	half od [[color(2)]];
 };
+
+static inline half4 vlTemporalFoldCore(VlOut in, constant ShadeFrame &f, constant VlParams &p, texture2d<half> raw, texture2d<half> history,
+                                       texture2d<half> odRaw, texture2d<half> odPrev, bool doOd, bool odHistOk, thread float &odOut, thread float3 &dirOut) {
+	constexpr sampler lin(filter::linear, address::clamp_to_edge);
+	int2 px = int2(in.position.xy);
+	int2 hi = int2(p.size.xy) - 1;
+	half4 c = raw.read(uint2(px));
+	float d = float(c.a);
+	float invTol = 1.0 / (0.03 * d + 0.3);
+	half3 sumN = 0.0h;
+	half wsumN = 0.0h;
+	half3 mn = c.rgb, mx = c.rgb;
+	int nBox = 1;
+	half odSum = 0.0h, odWsum = 2.0h, odMn = 60000.0h, odMx = -60000.0h;
+	if (doOd) {
+		half oc = odRaw.read(uint2(px)).r;
+		odSum = oc * 2.0h;
+		odMn = oc;
+		odMx = oc;
+	}
+	const int2 taps[4] = {int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1)};
+	half spatial = half(p.air8.w);
+	for (int k = 0; k < 4; k++) {
+		uint2 q = uint2(clamp(px + taps[k], int2(0), hi));
+		half4 s = raw.read(q);
+		half w = exp2(half(-1.442695 * abs(float(s.a) - d) * invTol));
+		sumN += s.rgb * w;
+		wsumN += w;
+		if (w > 0.35h) {
+			mn = min(mn, s.rgb);
+			mx = max(mx, s.rgb);
+			nBox++;
+		}
+		if (doOd) {
+			half os = odRaw.read(q).r;
+			odSum += os * w;
+			odWsum += w;
+			if (w > 0.35h) {
+				odMn = min(odMn, os);
+				odMx = max(odMx, os);
+			}
+		}
+	}
+	bool box3 = (int(p.sunPx.w) & 1) != 0;
+	if (box3 || doOd) {
+		const int2 diag[4] = {int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1)};
+		for (int k = 0; k < 4; k++) {
+			uint2 q = uint2(clamp(px + diag[k], int2(0), hi));
+			half4 s = raw.read(q);
+			float dd = abs(float(s.a) - d) * invTol;
+			if (box3 && dd < 1.05) {
+				mn = min(mn, s.rgb);
+				mx = max(mx, s.rgb);
+				nBox++;
+			}
+			if (doOd) {
+				half w = exp2(half(-1.442695 * dd));
+				half os = odRaw.read(q).r;
+				odSum += os * w;
+				odWsum += w;
+				if (w > 0.35h) {
+					odMn = min(odMn, os);
+					odMx = max(odMx, os);
+				}
+			}
+		}
+	}
+	half3 cur = (c.rgb * 2.0h + sumN * spatial) / (2.0h + wsumN * spatial);
+	half3 curDisocc = (c.rgb + sumN) / (1.0h + wsumN);
+	half odCur = doOd ? odSum / odWsum : 0.0h;
+	odOut = float(odCur);
+	float2 scale = p.size.zw / p.size.xy;
+	float2 fpos = floor(in.position.xy * scale) + 0.5;
+	float2 ndc = fpos / p.size.zw * 2.0 - 1.0;
+	float3 dir = vlDirection(ndc, f);
+	dirOut = dir;
+	if (p.temporal.y > 0.5) return half4(cur, half(d));
+	bool sky = d >= 9000.0;
+	float4 pc = sky ? f.prevViewProj * float4(dir, 0.0) : f.prevViewProj * float4(shadeEye(f.invViewProj) + dir * d, 1.0);
+	if (pc.w <= 1e-4) return half4(curDisocc, half(d));
+	float2 puv = (pc.xy / pc.w) * 0.5 + 0.5;
+	if (any(puv < 0.0) || any(puv > 1.0)) return half4(curDisocc, half(d));
+	float2 hs = p.carve.z > 0.0 ? p.carve.zw : float2(1.0);
+	float2 hdim = float2(history.get_width(), history.get_height());
+	float2 hTexel = 0.5 / hdim;
+	float2 huv = clamp(puv * hs, hTexel, hs - hTexel);
+	float dPrev = sky ? 1e4 : length(dir * d + p.camDelta.xyz);
+	float tol = 0.08 * dPrev + 0.6;
+	half4 h;
+	half odH = 0.0h;
+	bool valid;
+	bool odValid = false;
+	if ((int(p.sunPx.w) & 2) != 0) {
+		float2 hp = huv * hdim - 0.5;
+		float2 hfl = floor(hp), hfr = hp - hfl;
+		float4 hd4 = float4(history.gather(lin, (hfl + 1.0) / hdim, int2(0), component::w));
+		if (all(abs(hd4 - dPrev) < tol)) {
+			h = history.sample(lin, huv);
+			valid = true;
+			odValid = true;
+			if (doOd && odHistOk) odH = odPrev.sample(lin, huv).r;
+		} else {
+			int2 hb = int2(hfl), hhi = int2(hs * hdim + 0.5) - 1;
+			half4 acc = 0.0h;
+			half wacc = 0.0h;
+			half odAcc = 0.0h;
+			for (int j = 0; j <= 1; j++) {
+				for (int i = 0; i <= 1; i++) {
+					uint2 q = uint2(clamp(hb + int2(i, j), int2(0), hhi));
+					half4 s = history.read(q);
+					half bw = half((i == 0 ? 1.0 - hfr.x : hfr.x) * (j == 0 ? 1.0 - hfr.y : hfr.y) + 1e-4);
+					if (abs(float(s.a) - dPrev) < tol) {
+						acc += s * bw;
+						wacc += bw;
+						if (doOd && odHistOk) odAcc += odPrev.read(q).r * bw;
+					}
+				}
+			}
+			if (wacc <= 0.0h) {
+				int ox = hfr.x >= 0.5 ? 2 : -1;
+				int oy = hfr.y >= 0.5 ? 2 : -1;
+				int ny = hfr.y >= 0.5 ? 1 : 0;
+				int nx = hfr.x >= 0.5 ? 1 : 0;
+				const int2 ext[4] = {int2(ox, ny), int2(nx, oy), int2(ox, 1 - ny), int2(1 - nx, oy)};
+				for (int k = 0; k < 4; k++) {
+					uint2 q = uint2(clamp(hb + ext[k], int2(0), hhi));
+					half4 s = history.read(q);
+					if (abs(float(s.a) - dPrev) < tol) {
+						half bw = k < 2 ? 1.0h : 0.6h;
+						acc += s * bw;
+						wacc += bw;
+						if (doOd && odHistOk) odAcc += odPrev.read(q).r * bw;
+					}
+				}
+			}
+			valid = wacc > 0.0h;
+			h = acc / max(wacc, 1e-4h);
+			odValid = valid;
+			if (doOd && odHistOk && valid) odH = odAcc / max(wacc, 1e-4h);
+		}
+	} else {
+		h = history.sample(lin, huv);
+		valid = abs(float(h.a) - dPrev) < tol;
+		odValid = valid;
+		if (doOd && odHistOk && valid) odH = odPrev.sample(lin, huv).r;
+	}
+	if (!valid) return half4(curDisocc, half(d));
+	half still = 0.0h;
+	if (p.sunPx.z > 0.0) {
+		float2 moved = puv * p.size.zw / scale - in.position.xy;
+		float moveLen = length(moved);
+		float stillK = 1.0 - smoothstep(0.75, 2.5, moveLen);
+		float motionFloor = mix(0.22, 0.06, smoothstep(2.0, 10.0, moveLen));
+		if (nBox <= 3) motionFloor = max(motionFloor, 0.30);
+		still = half(max(stillK, motionFloor) * p.sunPx.z);
+	}
+	half3 mid = 0.5h * (mn + mx), ext = 0.5h * (mx - mn) * 1.45h + 0.002h * (abs(mid) + 0.001h);
+	if (still > 0.0h) ext += still * (abs(mid) + 0.5h * (mx - mn));
+	half3 hc = clamp(h.rgb, mid - ext, mid + ext);
+	half tw = half(p.temporal.x);
+	if (doOd && odHistOk && odValid) {
+		half omid = 0.5h * (odMn + odMx), oext = 0.5h * (odMx - odMn) * 1.45h + 0.002h * (abs(omid) + 0.001h);
+		if (still > 0.0h) oext += still * (abs(omid) + 0.5h * (odMx - odMn));
+		odOut = float(max(mix(odCur, clamp(odH, omid - oext, omid + oext), tw), 0.0h));
+	}
+	return half4(mix(cur, hc, tw), half(d));
+}
 
 static inline float vlVeilR(float3 light, float3 dir, float dist, constant VlParams &p) {
 	return max(dot(light, float3(0.2126, 0.7152, 0.0722)), 0.0) / (vlMistDepth(dir, min(dist, p.shape.y), p) + 0.5);
@@ -694,19 +951,20 @@ static inline float vlVeilR(float3 light, float3 dir, float dist, constant VlPar
 
 fragment VlFoldOut vl_temporal_fold(VlOut in [[stage_in]], constant ShadeFrame &f [[buffer(16)]], constant VlParams &p [[buffer(0)]],
                                     constant VlState &st [[buffer(1)]], texture2d<half> raw [[texture(0)]], texture2d<half> history [[texture(1)]],
-                                    texture2d<half> veil [[texture(2)]]) {
+                                    texture2d<half> veil [[texture(2)]], texture2d<half> odRaw [[texture(3)]], texture2d<half> odPrev [[texture(4)]]) {
 	VlFoldOut o;
-	o.history = vlTemporal(in, f, p, raw, history);
+	bool air = p.water2.y < 0.5;
+	bool doOd = p.air8.z != 0.0 && air;
+	float od = 0.0;
+	float3 dir;
+	half4 hist = vlTemporalFoldCore(in, f, p, raw, history, odRaw, odPrev, doOd, p.air8.z > 0.0, od, dir);
+	o.history = shadeBad(hist) ? half4(0.0h, 0.0h, 0.0h, 10000.0h) : hist;
 	float3 light = float3(o.history.rgb);
 	float T = 1.0;
 	float canopy = p.gate.z >= 0.0 ? p.gate.z : max(st.canopy.x, p.tune.x);
 	float mistK = p.light.w * canopy * p.mist.w * p.mist.z;
-	bool air = p.water2.y < 0.5;
 	bool hp = p.hp.w > 0.5 && p.temporal.y < 0.5 && air && canopy > 0.01;
 	if ((mistK > 1e-5 && air) || hp) {
-		float2 fpos = floor(in.position.xy * (p.size.zw / p.size.xy)) + 0.5;
-		float2 ndc = fpos / p.size.zw * 2.0 - 1.0;
-		float3 dir = vlDirection(ndc, f);
 		float dist = float(o.history.a);
 		if (hp) {
 			float l = dot(light, float3(0.2126, 0.7152, 0.0722));
@@ -726,6 +984,8 @@ fragment VlFoldOut vl_temporal_fold(VlOut in [[stage_in]], constant ShadeFrame &
 			light += p.mistAmb.rgb * (1.0 - T);
 		}
 	}
+	if (doOd) T *= exp2(-1.442695 * od);
+	o.od = half(od);
 	o.lightT = half4(half3(min(light, 30000.0)), half(T));
 	return o;
 }
@@ -816,18 +1076,19 @@ static inline half3 vlUpsample(texture2d<half> vl, float2 pos, float dist, const
 	float2 fl = floor(lp);
 	half2 fr = half2(lp - fl);
 	int2 base = int2(fl), hi = int2(p.size.xy) - 1;
-	half invTol = half(1.0 / (0.04 * dist + 0.15));
-	half hd = half(min(dist, 3e4));
+	float tolerance = 0.04 * dist + 0.15;
+	float hd = min(dist, 3e4);
 	half3 sum = 0.0h, bestC = 0.0h;
-	half wsum = 0.0h, best = 6e4h, bestD = 1.0h;
+	half wsum = 0.0h;
+	float best = 6e4, bestD = 1.0;
 	for (int j = 0; j <= 1; j++) {
 		for (int i = 0; i <= 1; i++) {
 			half4 s = vl.read(uint2(clamp(base + int2(i, j), int2(0), hi)));
 			half bw = (i == 0 ? 1.0h - fr.x : fr.x) * (j == 0 ? 1.0h - fr.y : fr.y) + 1e-3h;
-			half diff = abs(s.a - hd);
-			half x = diff * invTol;
+			float diff = abs(float(s.a) - hd);
+			half x = half(min(diff / tolerance, 32.0));
 			half w = bw / (1.0h + x * x * (1.0h + x));
-			sum += s.rgb * w;
+			sum += s.rgb * half(w);
 			wsum += w;
 			if (diff < best) {
 				best = diff;
@@ -836,9 +1097,15 @@ static inline half3 vlUpsample(texture2d<half> vl, float2 pos, float dist, const
 			}
 		}
 	}
-	if (wsum > 0.02h) return sum / wsum;
-	half maxD = half(p.shape.y);
-	return bestC * saturate((min(hd, maxD) + 0.5h) / (min(bestD, maxD) + 0.5h));
+	if (wsum > 0.02) return sum / half(wsum);
+	const int2 probes[4] = {int2(-1, 0), int2(2, 1), int2(0, 2), int2(1, -1)};
+	for (int k = 0; k < 4; k++) {
+		half4 s = vl.read(uint2(clamp(base + probes[k], int2(0), hi)));
+		if (abs(float(s.a) - hd) < tolerance) return s.rgb;
+	}
+	if (hd > bestD + tolerance) return half3(0.0h);
+	float maxD = p.shape.y;
+	return bestC * half(saturate((min(hd, maxD) + 0.5) / (min(bestD, maxD) + 0.5)));
 }
 
 static inline half3 vlCompositeLight(float2 pos, float dist, float2 ndc, float exposure, constant ShadeFrame &f, constant VlParams &p,

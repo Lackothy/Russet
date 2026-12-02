@@ -18,8 +18,22 @@ final class MetalSurface implements GpuSurfaceBackend {
 	private static final boolean PACE_SYNC = Boolean.getBoolean("mcopt.metal.paceSync");
 	static final boolean PACE_ADAPT = Boolean.getBoolean("mcopt.metal.paceAdapt");
 	private static final boolean PACE_FOLLOW = Boolean.getBoolean("mcopt.metal.paceFollow");
-	private boolean paced;
-	private int loggedDisplay, paceFrames;
+	private static final boolean VSYNC_DIRECT = Boolean.getBoolean("mcopt.metal.vsyncDirect");
+	private static final double PACE_MIN_RATIO = parseNonNegDouble("mcopt.metal.paceMinRatio");
+	private static final boolean PRESENT_FRESH_ACQUIRE = Boolean.getBoolean("mcopt.metal.presentFreshAcquire");
+
+	private static double parseNonNegDouble(String key) {
+		String raw = System.getProperty(key);
+		if (raw == null || raw.isBlank()) return 0.0;
+		try {
+			double v = Double.parseDouble(raw.trim());
+			return v > 0.0 ? Math.min(v, 1.0) : 0.0;
+		} catch (NumberFormatException e) {
+			return 0.0;
+		}
+	}
+	private boolean paced, vsync;
+	private int loggedDisplay, paceFrames, refreshFrames;
 	private final long ctx;
 	private final MetalEncoder encoder;
 	private final long view;
@@ -35,13 +49,18 @@ final class MetalSurface implements GpuSurfaceBackend {
 	@Override
 	public void configure(GpuSurface.Configuration config) {
 		boolean vsync = config.presentMode() == GpuSurface.PresentMode.FIFO;
+		this.vsync = vsync;
 		this.paced = !vsync && PACE;
 		boolean sync = vsync || PACE_SYNC && this.paced;
 		FrameWait.displayHolds(!this.paced);
 		if (PACE_ADAPT) Native.paceAdapt(this.paced ? 1 : 0);
 		if (PACE_FOLLOW) Native.paceFollow(1);
+		if (PACE_MIN_RATIO > 0.0) Native.paceMinRatio(this.paced ? PACE_MIN_RATIO : 0.0);
+		if (PRESENT_FRESH_ACQUIRE) Native.presentFreshAcquire(1);
 		if (mcopt.metal.shade.Shade.AT_START) mcopt.metal.shade.dims.ShadeXdr.configure(this.layer);
 		Native.layerConfigure(this.ctx, this.layer, config.width(), config.height(), (sync ? 1 : 0) | DRAWABLES << 8);
+		boolean directVsync = vsync && VSYNC_DIRECT;
+		FrameWait.setVsync(directVsync, directVsync ? Native.layerRefreshHz(this.layer) : 0);
 	}
 
 	@Override
@@ -51,11 +70,17 @@ final class MetalSurface implements GpuSurfaceBackend {
 
 	@Override
 	public void acquireNextTexture() {
+		FrameWait.markPresentedVsync(false);
 	}
 
 	@Override
 	public void blitFromTexture(CommandEncoderBackend commandEncoder, GpuTextureView textureView) {
 		if (mcopt.metal.rec.Rec.ON) mcopt.metal.rec.Rec.frame(this.encoder, textureView);
+		boolean directVsync = this.vsync && VSYNC_DIRECT;
+		if (directVsync && (this.refreshFrames++ & 255) == 0) {
+			int hz = Native.layerRefreshHz(this.layer);
+			if (hz > 0) FrameWait.setVsync(true, hz);
+		}
 		if (this.paced && PACE_FOLLOW && (this.paceFrames++ & 255) == 0) {
 			int display = Native.paceDisplay();
 			if (display != 0 && display != this.loggedDisplay) {
@@ -70,7 +95,7 @@ final class MetalSurface implements GpuSurfaceBackend {
 		}
 		long t1 = WaitStats.ON ? System.nanoTime() : 0;
 		if (WaitStats.ON && this.paced) WaitStats.wait(WaitStats.PACE, t1 - t0, 0);
-		if (MetalEncoder.PRESENT_ACQUIRE) {
+		if (MetalEncoder.PRESENT_ACQUIRE && !directVsync) {
 			this.encoder.presentAcquire(this.layer, textureView);
 			return;
 		}
@@ -83,12 +108,14 @@ final class MetalSurface implements GpuSurfaceBackend {
 		}
 		if (WaitStats.ON) WaitStats.wait(WaitStats.DRAWABLE, System.nanoTime() - t1, 0);
 		if (drawable == 0) return;
-		this.encoder.presentTexture(drawable, textureView);
+		this.encoder.presentTexture(drawable, textureView, directVsync);
 		this.encoder.afterGpuFinishes(() -> Native.release(drawable));
+		if (directVsync) FrameWait.markPresentedVsync(true);
 	}
 
 	@Override
 	public void present() {
+		if (this.vsync && VSYNC_DIRECT) FrameWait.paceVsync();
 	}
 
 	@Override
@@ -102,6 +129,7 @@ final class MetalSurface implements GpuSurfaceBackend {
 	@Override
 	public void close() {
 		FrameWait.displayHolds(false);
+		FrameWait.setVsync(false, 0);
 		SDLMetal.SDL_Metal_DestroyView(this.view);
 	}
 }

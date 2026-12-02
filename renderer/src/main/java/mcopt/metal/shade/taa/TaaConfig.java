@@ -123,6 +123,26 @@ public final class TaaConfig {
 		return stable() ? 0.18f : 0.25f;
 	}
 
+	public static float antiFlicker() {
+		return Live.f("mcopt.shade.taa.antiFlicker", 0f, 0f, 1f);
+	}
+
+	public static float floorCentre() {
+		return Live.f("mcopt.shade.taa.floorCentre", 1f, 0f, 1f);
+	}
+
+	public static float boostFrom() {
+		return Live.f("mcopt.shade.taa.boostFrom", 3f, 1f, 8f);
+	}
+
+	public static float flickerHold() {
+		return Live.f("mcopt.shade.taa.flickerHold", 0f, 0f, 1f);
+	}
+
+	public static float flickerHoldSensitivity() {
+		return Live.f("mcopt.shade.taa.flickerHoldSens", 5f, 0.5f, 50f);
+	}
+
 	public static float clipGamma(boolean still) {
 		return (stable() ? 1.25f : 1.0f) + (still ? 0.5f : 0f);
 	}

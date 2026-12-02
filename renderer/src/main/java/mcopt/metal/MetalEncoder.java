@@ -28,6 +28,7 @@ import org.lwjgl.system.MemoryUtil;
 
 final class MetalEncoder implements CommandEncoderBackend {
 	private static final int MAX_IN_FLIGHT = Integer.getInteger("mcopt.metal.inFlight", 2);
+	private static final int VSYNC_IN_FLIGHT = Integer.getInteger("mcopt.metal.vsyncInFlight", -1);
 	private static long TRACE_SUBMIT = TracePhase.fixed();
 	private static final boolean ENC_LOG = Boolean.getBoolean("mcopt.own.int.encLog");
 	private static final int PASS_TEST_N, PASS_TEST_MODE;
@@ -220,7 +221,8 @@ final class MetalEncoder implements CommandEncoderBackend {
 			Native.passTest(this.enc, PASS_TEST_N, PASS_TEST_MODE);
 			this.passTestPending = false;
 		}
-		while (this.inFlight.size() > MAX_IN_FLIGHT) this.retire(this.inFlight.poll(), WaitStats.INFLIGHT);
+		int maxInFlight = FrameWait.isVsyncDirect() && VSYNC_IN_FLIGHT >= 0 ? Math.min(MAX_IN_FLIGHT, VSYNC_IN_FLIGHT) : MAX_IN_FLIGHT;
+		while (this.inFlight.size() > maxInFlight) this.retire(this.inFlight.poll(), WaitStats.INFLIGHT);
 		if (STATS) this.stats();
 		if (WaitStats.ON) WaitStats.frame(this.submitIndex - 1);
 	}
@@ -232,7 +234,7 @@ final class MetalEncoder implements CommandEncoderBackend {
 		if (now - this.statStart < 1_000_000_000L) return;
 		double frameMs = (now - this.statStart) / 1e6 / this.statFrames;
 		System.out.printf("mcopt-metal stats: %d fps, %.3f ms/frame, %.3f ms of it waiting on the GPU, %d presents%s%n", this.statFrames,
-			frameMs, this.waitNanos / 1e6 / this.statFrames, this.statPresents, (PRESENT_QUEUE ? " (queued" + (PRESENT_ACQUIRE ? ", acquired on the present side" : "") + "; skipped so far " + Native.presentSkipped() + ", dropped " + Native.presentDropped() + ")" : "")
+			frameMs, this.waitNanos / 1e6 / this.statFrames, this.statPresents, (FrameWait.isVsyncDirect() ? " (direct vsync)" : PRESENT_QUEUE ? " (queued" + (PRESENT_ACQUIRE ? ", acquired on the present side" : "") + "; skipped so far " + Native.presentSkipped() + ", dropped " + Native.presentDropped() + ")" : "")
 			+ (MetalSurface.PACE_ADAPT ? String.format(" (pace margin +%.2f ms learned)", Native.paceExtraMs()) : ""));
 		if (MetalTerrain.OCC) {
 			long[] t = this.terrain.lastCompletedCounts();
@@ -342,9 +344,11 @@ final class MetalEncoder implements CommandEncoderBackend {
 		List<RenderPassDescriptor.@Nullable Attachment<Optional<Vector4fc>>> colors = redirect != null ? List.of() : descriptor.colorAttachments();
 		RenderPassDescriptor.@Nullable Attachment<OptionalDouble> depth = redirect != null && redirect.depth() != 0 ? null : descriptor.depthAttachment();
 		boolean lazy = LAZY_CLEARS && redirect == null && keptDelegate == null;
-		for (MetalTexture t : List.copyOf(this.pendingClears)) {
-			if (t.isClosed()) this.pendingClears.remove(t);
-			else if (!lazy && !this.isAttachment(t, colors, depth)) this.flushClear(t);
+		if (!this.pendingClears.isEmpty()) {
+			for (MetalTexture t : List.copyOf(this.pendingClears)) {
+				if (t.isClosed()) this.pendingClears.remove(t);
+				else if (!lazy && !this.isAttachment(t, colors, depth)) this.flushClear(t);
+			}
 		}
 		if (FrameLog.ON && FrameLog.inTick()) {
 			var c0 = descriptor.colorAttachments().isEmpty() ? null : descriptor.colorAttachments().get(0);
@@ -779,12 +783,20 @@ final class MetalEncoder implements CommandEncoderBackend {
 	public void writeTimestamp(GpuQueryPool pool, int index) {
 	}
 
+	private void discardMainDepth() {
+		if (!mcopt.metal.own.OwnProbe.bool("metal.frameDepthDiscard", FRAME_DEPTH_DISCARD)) return;
+		net.minecraft.client.renderer.GameRenderer game = net.minecraft.client.Minecraft.getInstance().gameRenderer;
+		GpuTexture depth = game != null ? game.mainRenderTarget().getDepthTexture() : null;
+		if (depth instanceof MetalTexture t) Native.discard(this.enc, t.handle);
+	}
+
 	void presentAcquire(long layer, GpuTextureView view) {
 		MetalEvents.Operation event = MetalEvents.begin("present", this.submitIndex, 0);
 		try {
 			this.trace("present", view);
 			this.presentedThisSubmit = true;
 			this.flushClear(view.texture());
+			this.discardMainDepth();
 			if (Native.presentQueuedAcquire(this.enc, layer, ((MetalTexture.View) view).handle, GPU_TIMES && this.submitIndex < Integer.MAX_VALUE ? this.submitIndex : -1) == 0) return;
 			if (GPU_TIMES) GpuTimes.presentQueued(this.submitIndex);
 			this.statPresents++;
@@ -793,13 +805,14 @@ final class MetalEncoder implements CommandEncoderBackend {
 		}
 	}
 
-	void presentTexture(long drawable, GpuTextureView view) {
+	void presentTexture(long drawable, GpuTextureView view, boolean direct) {
 		MetalEvents.Operation event = MetalEvents.begin("present", this.submitIndex, 0);
 		try {
 			this.trace("present", view);
 			this.presentedThisSubmit = true;
 			this.flushClear(view.texture());
-			if (PRESENT_QUEUE) {
+			this.discardMainDepth();
+			if (!direct && PRESENT_QUEUE) {
 				if (Native.presentQueued(this.enc, drawable, ((MetalTexture.View) view).handle) == 0) return;
 				if (GPU_TIMES) GpuTimes.present(this.submitIndex, drawable);
 			} else {

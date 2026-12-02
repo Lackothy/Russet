@@ -164,6 +164,7 @@ public final class DynLights {
 			occupancy = new Occupancy(MemoryUtil.memByteBuffer(occAddress, Occupancy.BYTES).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer());
 			visParams = MemoryUtil.nmemCalloc(1, VIS_PARAMS);
 			System.out.println("[mcopt] shade: dynamic lights on (" + DynLightConfig.describe() + ")");
+			ColorLights.init(ctx);
 			return true;
 		} catch (Throwable e) {
 			failed = true;
@@ -172,6 +173,7 @@ public final class DynLights {
 			e.printStackTrace();
 			try {
 				fallback = DynLightNative.fallback(ctx, BYTES);
+				ColorLights.fallback(ctx);
 			} catch (Throwable f) {
 				System.out.println("[mcopt] shade: dynamic lights fallback bindings failed too: " + f);
 			}
@@ -193,7 +195,6 @@ public final class DynLights {
 		DynLightNative.slot(state, slot);
 		ByteBuffer b = ring[slot];
 
-		if (occupancy != null && DynLightConfig.OCCLUSION) occupancy.update(level, camX, camY, camZ, DynLightConfig.OCC_BUDGET_US * 1000L);
 		for (Src s : SOURCES.values()) s.seen = false;
 		if (level != null) gather(level, camera, partial);
 		float kin = dt <= 0f ? 1f : 1f - (float) Math.exp(-dt / TAU_IN), kout = dt <= 0f ? 1f : 1f - (float) Math.exp(-dt / TAU_OUT);
@@ -227,7 +228,6 @@ public final class DynLights {
 		boolean soft = flood && !"false".equalsIgnoreCase(System.getProperty("mcopt.shade.dynLights.soft", "true").trim());
 		int volumes = 0, dirty = 0;
 		if (DynLightConfig.OCCLUSION && occupancy != null) {
-			int gen = occupancy.generation;
 			for (int i = 0; i < ACTIVE.size(); i++) {
 				Src s = ACTIVE.get(i);
 				boolean want = false;
@@ -239,37 +239,41 @@ public final class DynLights {
 				else freeSlab(s);
 				s.wantVolume = want;
 			}
-			for (int i = 0; i < count; i++) {
-				Src s = ACTIVE.get(i);
-				if (!s.wantVolume) continue;
-				boolean fresh = false;
-				if (s.slab < 0) {
-					s.slab = allocSlab();
-					fresh = true;
-				}
-				if (s.slab < 0) continue;
-				if (!fresh && s.volReach == s.reach && s.volSoft == soft && Math.abs(s.volX - s.x) < 0.04 && Math.abs(s.volY - s.y) < 0.04
-					&& Math.abs(s.volZ - s.z) < 0.04 && (s.volGen == gen || !occupancy.changedSince(s.x, s.y, s.z, s.reach, s.volGen))) {
+			if (volumes > 0) {
+				occupancy.update(level, camX, camY, camZ, DynLightConfig.OCC_BUDGET_US * 1000L);
+				int gen = occupancy.generation;
+				for (int i = 0; i < count; i++) {
+					Src s = ACTIVE.get(i);
+					if (!s.wantVolume) continue;
+					boolean fresh = false;
+					if (s.slab < 0) {
+						s.slab = allocSlab();
+						fresh = true;
+					}
+					if (s.slab < 0) continue;
+					if (!fresh && s.volReach == s.reach && s.volSoft == soft && Math.abs(s.volX - s.x) < 0.04 && Math.abs(s.volY - s.y) < 0.04
+						&& Math.abs(s.volZ - s.z) < 0.04 && (s.volGen == gen || !occupancy.changedSince(s.x, s.y, s.z, s.reach, s.volGen))) {
+						s.volGen = gen;
+						continue;
+					}
+					int ox = (int) Math.floor(s.x) - 16, oy = (int) Math.floor(s.y) - 16, oz = (int) Math.floor(s.z) - 16;
+					long p = visParams + 16 + dirty * 32L;
+					MemoryUtil.memPutInt(p, ox);
+					MemoryUtil.memPutInt(p + 4, oy);
+					MemoryUtil.memPutInt(p + 8, oz);
+					MemoryUtil.memPutInt(p + 12, s.slab);
+					MemoryUtil.memPutFloat(p + 16, (float) (s.x - ox));
+					MemoryUtil.memPutFloat(p + 20, (float) (s.y - oy));
+					MemoryUtil.memPutFloat(p + 24, (float) (s.z - oz));
+					MemoryUtil.memPutFloat(p + 28, s.reach);
+					s.volX = s.x;
+					s.volY = s.y;
+					s.volZ = s.z;
+					s.volReach = s.reach;
+					s.volSoft = soft;
 					s.volGen = gen;
-					continue;
+					dirty++;
 				}
-				int ox = (int) Math.floor(s.x) - 16, oy = (int) Math.floor(s.y) - 16, oz = (int) Math.floor(s.z) - 16;
-				long p = visParams + 16 + dirty * 32L;
-				MemoryUtil.memPutInt(p, ox);
-				MemoryUtil.memPutInt(p + 4, oy);
-				MemoryUtil.memPutInt(p + 8, oz);
-				MemoryUtil.memPutInt(p + 12, s.slab);
-				MemoryUtil.memPutFloat(p + 16, (float) (s.x - ox));
-				MemoryUtil.memPutFloat(p + 20, (float) (s.y - oy));
-				MemoryUtil.memPutFloat(p + 24, (float) (s.z - oz));
-				MemoryUtil.memPutFloat(p + 28, s.reach);
-				s.volX = s.x;
-				s.volY = s.y;
-				s.volZ = s.z;
-				s.volReach = s.reach;
-				s.volSoft = soft;
-				s.volGen = gen;
-				dirty++;
 			}
 		}
 		MemoryUtil.memPutInt(visParams, dirty);
@@ -277,51 +281,55 @@ public final class DynLights {
 		volumesLastFrame = volumes;
 		volumesComputed = dirty;
 
+		boolean fastOmni = count == 1 && ACTIVE.get(0).slab < 0 && ACTIVE.get(0).omni;
+
 		int gx0 = Math.floorDiv((int) Math.floor(camX) + 4, CELL) * CELL - GRID_X * CELL / 2;
 		int gy0 = Math.floorDiv((int) Math.floor(camY) + 4, CELL) * CELL - GRID_Y * CELL / 2;
 		int gz0 = Math.floorDiv((int) Math.floor(camZ) + 4, CELL) * CELL - GRID_Z * CELL / 2;
-		b.putInt(0, count).putInt(4, volumes).putInt(8, frame).putInt(12, 0);
+		b.putInt(0, count).putInt(4, volumes).putInt(8, frame).putInt(12, fastOmni ? 1 : 0);
 		b.putFloat(16, (float) (gx0 - camX)).putFloat(20, (float) (gy0 - camY)).putFloat(24, (float) (gz0 - camZ)).putFloat(28, 1f / CELL);
 		b.putFloat(32, Math.max(1, madeVolumes)).putFloat(36, DynLightConfig.strength()).putFloat(40, DynLightConfig.spec()).putFloat(44, DynLightConfig.entity());
 		int ix0 = (int) Math.floor(camX) - IRR_X / 2, iy0 = (int) Math.floor(camY) - IRR_Y / 2, iz0 = (int) Math.floor(camZ) - IRR_Z / 2;
-		b.putFloat(48, (float) (ix0 - camX)).putFloat(52, (float) (iy0 - camY)).putFloat(56, (float) (iz0 - camZ)).putFloat(60, count > 0 ? 1f : 0f);
-		java.util.Arrays.fill(cells, 0L);
-		boolean flickers = DynLightConfig.flicker();
-		for (int i = 0; i < count; i++) {
-			Src s = ACTIVE.get(i);
-			float flick = s.fire && flickers ? flicker(s.seed) : 1f;
-			float k = s.cur * flick;
-			int at = LIGHTS_OFFSET + i * LIGHT_BYTES;
-			b.putFloat(at + 48, s.core).putFloat(at + 52, s.omni ? 1f : 0f).putFloat(at + 56, s.slab >= 0 && s.volSoft ? 1f : 0f).putFloat(at + 60, 0f);
-			float rx = (float) (s.x - camX), ry = (float) (s.y - camY), rz = (float) (s.z - camZ);
-			b.putFloat(at, rx).putFloat(at + 4, ry).putFloat(at + 8, rz).putFloat(at + 12, s.reach);
-			b.putFloat(at + 16, s.r * k).putFloat(at + 20, s.g * k).putFloat(at + 24, s.b * k).putFloat(at + 28, s.spec);
-			if (s.slab >= 0) {
-				int ox = (int) Math.floor(s.volX) - 16, oy = (int) Math.floor(s.volY) - 16, oz = (int) Math.floor(s.volZ) - 16;
-				b.putFloat(at + 32, (float) (ox - camX)).putFloat(at + 36, (float) (oy - camY)).putFloat(at + 40, (float) (oz - camZ)).putFloat(at + 44, s.slab);
-			} else {
-				b.putFloat(at + 32, 0f).putFloat(at + 36, 0f).putFloat(at + 40, 0f).putFloat(at + 44, -1f);
-			}
-			double rr = Math.max(s.reach - CUT, 0.5), rr2 = rr * rr;
-			int x0 = clamp((int) Math.floor((s.x - rr - gx0) / CELL), GRID_X), x1 = clamp((int) Math.floor((s.x + rr - gx0) / CELL), GRID_X);
-			int y0 = clamp((int) Math.floor((s.y - rr - gy0) / CELL), GRID_Y), y1 = clamp((int) Math.floor((s.y + rr - gy0) / CELL), GRID_Y);
-			int z0 = clamp((int) Math.floor((s.z - rr - gz0) / CELL), GRID_Z), z1 = clamp((int) Math.floor((s.z + rr - gz0) / CELL), GRID_Z);
-			if (x0 < 0 || y0 < 0 || z0 < 0) continue;
-			long bit = 1L << i;
-			for (int y = y0; y <= y1; y++) {
-				double cy = Math.max(gy0 + y * CELL, Math.min(s.y, gy0 + (y + 1) * CELL)) - s.y;
-				for (int z = z0; z <= z1; z++) {
-					double cz = Math.max(gz0 + z * CELL, Math.min(s.z, gz0 + (z + 1) * CELL)) - s.z;
-					for (int x = x0; x <= x1; x++) {
-						double cx = Math.max(gx0 + x * CELL, Math.min(s.x, gx0 + (x + 1) * CELL)) - s.x;
-						if (cx * cx + cy * cy + cz * cz <= rr2) cells[(y * GRID_Z + z) * GRID_X + x] |= bit;
+		b.putFloat(48, (float) (ix0 - camX)).putFloat(52, (float) (iy0 - camY)).putFloat(56, (float) (iz0 - camZ)).putFloat(60, count > 0 && !fastOmni ? 1f : 0f);
+		if (count > 0) {
+			java.util.Arrays.fill(cells, 0L);
+			boolean flickers = DynLightConfig.flicker();
+			for (int i = 0; i < count; i++) {
+				Src s = ACTIVE.get(i);
+				float flick = s.fire && flickers ? flicker(s.seed) : 1f;
+				float k = s.cur * flick;
+				int at = LIGHTS_OFFSET + i * LIGHT_BYTES;
+				b.putFloat(at + 48, s.core).putFloat(at + 52, s.omni ? 1f : 0f).putFloat(at + 56, s.slab >= 0 && s.volSoft ? 1f : 0f).putFloat(at + 60, 0f);
+				float rx = (float) (s.x - camX), ry = (float) (s.y - camY), rz = (float) (s.z - camZ);
+				b.putFloat(at, rx).putFloat(at + 4, ry).putFloat(at + 8, rz).putFloat(at + 12, s.reach);
+				b.putFloat(at + 16, s.r * k).putFloat(at + 20, s.g * k).putFloat(at + 24, s.b * k).putFloat(at + 28, s.spec);
+				if (s.slab >= 0) {
+					int ox = (int) Math.floor(s.volX) - 16, oy = (int) Math.floor(s.volY) - 16, oz = (int) Math.floor(s.volZ) - 16;
+					b.putFloat(at + 32, (float) (ox - camX)).putFloat(at + 36, (float) (oy - camY)).putFloat(at + 40, (float) (oz - camZ)).putFloat(at + 44, s.slab);
+				} else {
+					b.putFloat(at + 32, 0f).putFloat(at + 36, 0f).putFloat(at + 40, 0f).putFloat(at + 44, -1f);
+				}
+				double rr = Math.max(s.reach - CUT, 0.5), rr2 = rr * rr;
+				int x0 = clamp((int) Math.floor((s.x - rr - gx0) / CELL), GRID_X), x1 = clamp((int) Math.floor((s.x + rr - gx0) / CELL), GRID_X);
+				int y0 = clamp((int) Math.floor((s.y - rr - gy0) / CELL), GRID_Y), y1 = clamp((int) Math.floor((s.y + rr - gy0) / CELL), GRID_Y);
+				int z0 = clamp((int) Math.floor((s.z - rr - gz0) / CELL), GRID_Z), z1 = clamp((int) Math.floor((s.z + rr - gz0) / CELL), GRID_Z);
+				if (x0 < 0 || y0 < 0 || z0 < 0) continue;
+				long bit = 1L << i;
+				for (int y = y0; y <= y1; y++) {
+					double cy = Math.max(gy0 + y * CELL, Math.min(s.y, gy0 + (y + 1) * CELL)) - s.y;
+					for (int z = z0; z <= z1; z++) {
+						double cz = Math.max(gz0 + z * CELL, Math.min(s.z, gz0 + (z + 1) * CELL)) - s.z;
+						for (int x = x0; x <= x1; x++) {
+							double cx = Math.max(gx0 + x * CELL, Math.min(s.x, gx0 + (x + 1) * CELL)) - s.x;
+							if (cx * cx + cy * cy + cz * cz <= rr2) cells[(y * GRID_Z + z) * GRID_X + x] |= bit;
+						}
 					}
 				}
 			}
+			b.position(CELLS_OFFSET);
+			b.asLongBuffer().put(cells);
+			b.position(0);
 		}
-		b.position(CELLS_OFFSET);
-		b.asLongBuffer().put(cells);
-		b.position(0);
 		if (dirty > 0) {
 			if (occupancy.generation != occUploaded) {
 				DynLightNative.occupancy(state, occAddress);
@@ -329,7 +337,7 @@ public final class DynLights {
 			}
 			DynLightNative.vis(enc, state, visParams, VIS_PARAMS, dirty);
 		}
-		if (count > 0) {
+		if (count > 0 && !fastOmni) {
 			int bx0 = IRR_X, by0 = IRR_Y, bz0 = IRR_Z, bx1 = -1, by1 = -1, bz1 = -1;
 			for (int i = 0; i < count; i++) {
 				Src s = ACTIVE.get(i);
@@ -346,8 +354,11 @@ public final class DynLights {
 			if (ux1 >= ux0 && uy1 >= uy0 && uz1 >= uz0) DynLightNative.irr(enc, state, ux0, uy0, uz0, ux1 - ux0 + 1, uy1 - uy0 + 1, uz1 - uz0 + 1);
 			irrBox[0] = bx0; irrBox[1] = by0; irrBox[2] = bz0; irrBox[3] = bx1; irrBox[4] = by1; irrBox[5] = bz1;
 			irrVoxels = ux1 >= ux0 ? (ux1 - ux0 + 1) * (uy1 - uy0 + 1) * (uz1 - uz0 + 1) : 0;
+		} else if (fastOmni) {
+			irrVoxels = 0;
 		}
 		cpuNanos = System.nanoTime() - t0;
+		ColorLights.frame(enc, level, camX, camY, camZ);
 		if (DynLightConfig.LOG && t0 - lastLog > 2_000_000_000L) {
 			lastLog = t0;
 			System.out.println(String.format(java.util.Locale.ROOT, "[mcopt] shade: dynamic lights %d (of %d sources), %d volumes (%d computed), %d irradiance voxels, cpu %.3f ms (occupancy %.3f ms, %d sections filled, %d waiting)",
@@ -592,16 +603,20 @@ public final class DynLights {
 
 	public static void blockChanged(BlockPos pos, net.minecraft.world.level.block.state.BlockState now) {
 		if (occupancy != null) occupancy.block(pos.getX(), pos.getY(), pos.getZ(), now);
+		ColorLights.sectionChanged(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
 	}
 
 	public static void sectionChanged(int sx, int sy, int sz) {
 		if (occupancy != null) occupancy.section(sx, sy, sz);
+		ColorLights.sectionChanged(sx, sy, sz);
 	}
 
 	public static void sectionsChanged(int x0, int y0, int z0, int x1, int y1, int z1) {
-		if (occupancy == null) return;
 		if ((long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 4096) return;
-		for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) occupancy.section(x, y, z);
+		for (int y = y0; y <= y1; y++) for (int z = z0; z <= z1; z++) for (int x = x0; x <= x1; x++) {
+			if (occupancy != null) occupancy.section(x, y, z);
+			ColorLights.sectionChanged(x, y, z);
+		}
 	}
 
 	static boolean shadeOn() {

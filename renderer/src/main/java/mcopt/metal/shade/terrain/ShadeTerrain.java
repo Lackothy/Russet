@@ -1,5 +1,5 @@
-// Modified for Russet: released, for the shaders switched off while the game runs; no lean Nether variants under Soft; the stage
-// libraries made again for settings read again (reread).
+// Modified for Russet: released, for the shaders switched off while the game runs; the stage libraries made again for settings read
+// again (reread).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -110,12 +110,17 @@ public final class ShadeTerrain {
 		if (!prewarmed) prewarm();
 		int tag = ShadeLean.tag();
 		int pbr = mcopt.metal.shade.ShadePbr.active() ? ShadeMsl.PBR_MATERIALS : 0;
-		int opaqueBits = (tag & ShadeMsl.LEAN_TERRAIN) | pbr, translucentBits = (tag & (ShadeMsl.LEAN_TERRAIN | ShadeMsl.LEAN_WATER)) | pbr;
+		int opaqueBits = (tag & (ShadeMsl.LEAN_TERRAIN | ShadeMsl.LEAN_ABOVE)) | pbr, translucentBits = (tag & (ShadeMsl.LEAN_TERRAIN | ShadeMsl.LEAN_WATER)) | pbr;
+		int woff = ShadeLean.waterOff();
+		if (woff != 0 && (translucentBits & ShadeMsl.LEAN_ABOVE) != 0) {
+			int want = translucentBits | woff << ShadeMsl.WOFF_SHIFT;
+			if (woffReady(want)) translucentBits = want;
+		}
 		long opaque = library(false, opaqueBits), translucent = library(true, translucentBits);
 		if (opaque == 0 && opaqueBits != 0) opaque = library(false, opaqueBits = 0);
 		if (translucent == 0 && translucentBits != 0) translucent = library(true, translucentBits = 0);
 		int key = (opaqueBits & 255) | (translucentBits & 255) << 8 | (opaque != 0 ? 1 << 16 : 0)
-			| (translucent != 0 ? 1 << 17 : 0) | (pbr != 0 ? 1 << 18 : 0);
+			| (translucent != 0 ? 1 << 17 : 0) | (pbr != 0 ? 1 << 18 : 0) | (translucentBits >>> ShadeMsl.WOFF_SHIFT & ShadeMsl.WOFF_ALL) << 19;
 		try {
 			shadeFs.invokeExact(own, opaque, translucent, key, ShadeConfig.HDR ? 1 : 0);
 		} catch (Throwable t) {
@@ -146,6 +151,45 @@ public final class ShadeTerrain {
 			builtSeen = n;
 			builtLogAt = now;
 		}
+	}
+
+	public static final int K_WFAR = 1 << 31;
+
+	public static float waterFar() {
+		if (!ShadeConfig.HDR || !mcopt.metal.shade.water.ShadeWater.ON || (ShadeLean.tag() & ShadeMsl.LEAN_ABOVE) == 0) return 0f;
+		if (!mcopt.metal.shade.water.ShadeWater.farCode()) return 0f;
+		float d = mcopt.metal.shade.Live.f("mcopt.shade.water.far", 0f);
+		return d > 0f ? Math.max(d, 32f) : 0f;
+	}
+
+	private static final java.util.Set<Integer> WOFF_READY = ConcurrentHashMap.newKeySet(), WOFF_STARTED = ConcurrentHashMap.newKeySet();
+
+	private static boolean woffReady(int bits) {
+		if (WOFF_READY.contains(bits)) return true;
+		if (WOFF_STARTED.add(bits)) {
+			int key = TRANSLUCENT | bits;
+			CompletableFuture<Long> mine = new CompletableFuture<>();
+			CompletableFuture<Long> f = LIBRARIES.putIfAbsent(key, mine);
+			if (f == null) {
+				f = mine;
+				Runnable task = () -> mine.complete(compile(true, bits));
+				if (!mcopt.metal.shade.ShadeCompile.background(task)) COMPILER.execute(task);
+			}
+			f.whenComplete((lib, ex) -> {
+				if (lib == null || lib == 0) return;
+				Runnable task = () -> {
+					try {
+						int n = (int) shadePrewarm.invokeExact(own, (long) lib, 1, ShadeConfig.HDR ? 1 : 0);
+						if (Boolean.getBoolean("mcopt.shade.terrain.log")) System.out.println("[mcopt] shade: water-off variant " + Integer.toHexString(bits) + " ready (" + n + " pipelines)");
+					} catch (Throwable t) {
+						System.out.println("[mcopt] shade: own terrain pipeline prewarm failed: " + t);
+					}
+					WOFF_READY.add(bits);
+				};
+				if (!mcopt.metal.shade.ShadeCompile.background(task)) COMPILER.execute(task);
+			});
+		}
+		return false;
 	}
 
 	private static long library(boolean translucent, int bits) {
@@ -187,13 +231,16 @@ public final class ShadeTerrain {
 		prewarmed = true;
 		int tag = ShadeLean.tag();
 		List<int[]> sets = new ArrayList<>();
-		sets.add(new int[] {0, tag & ShadeMsl.LEAN_TERRAIN});
+		sets.add(new int[] {0, tag & (ShadeMsl.LEAN_TERRAIN | ShadeMsl.LEAN_ABOVE)});
 		sets.add(new int[] {1, tag & (ShadeMsl.LEAN_TERRAIN | ShadeMsl.LEAN_WATER)});
 		if (ShadeLean.ON) {
-			for (int t = 7; t >= 0; t--) sets.add(new int[] {0, t});
-			if (!ShadeConfig.SOFT_DIMS) for (int t = 0; t < 4; t++) sets.add(new int[] {0, ShadeMsl.LEAN_NETHER | t << 1});
+			for (int t = 7; t >= 0; t--) {
+				sets.add(new int[] {0, t | ShadeMsl.LEAN_ABOVE});
+				sets.add(new int[] {0, t});
+			}
+			for (int t = 0; t < 4; t++) sets.add(new int[] {0, ShadeMsl.LEAN_NETHER | t << 1});
 			for (int t = 7; t >= 0; t--) sets.add(new int[] {1, t});
-			if (!ShadeConfig.SOFT_DIMS) for (int t = 0; t < 4; t++) sets.add(new int[] {1, ShadeMsl.LEAN_NETHER | t << 1});
+			for (int t = 0; t < 4; t++) sets.add(new int[] {1, ShadeMsl.LEAN_NETHER | t << 1});
 			boolean dev = !ShadeLean.DEV_DEFINES.isEmpty();
 			for (int t = 0; t < 4; t++) {
 				int b = ShadeMsl.LEAN_OW | t << 1;
@@ -205,6 +252,8 @@ public final class ShadeTerrain {
 					sets.add(new int[] {1, b | ShadeMsl.LEAN_ABOVE | ShadeMsl.LEAN_DEV | ShadeMsl.LEAN_NOFALLS});
 				}
 			}
+			int woff = mcopt.metal.shade.water.ShadeWater.ON ? mcopt.metal.shade.water.ShadeWater.offBits() : 0;
+			if (woff != 0) for (int t = 0; t < 4; t++) for (int nf : new int[] {ShadeMsl.LEAN_NOFALLS, 0}) woffReady(ShadeMsl.LEAN_OW | t << 1 | ShadeMsl.LEAN_ABOVE | nf | woff << ShadeMsl.WOFF_SHIFT);
 		} else {
 			sets.add(new int[] {0, 0});
 			sets.add(new int[] {1, 0});

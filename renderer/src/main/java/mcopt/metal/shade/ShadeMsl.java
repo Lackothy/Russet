@@ -1,5 +1,3 @@
-// Modified for Russet: shade_soft.metal (the Soft look) in the prelude and the sky LUT's library; the End sky pipeline wherever Soft
-// draws the End.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -38,7 +36,7 @@ public final class ShadeMsl {
 	public static final String END_SKY = "minecraft:pipeline/end_sky";
 	public static final List<String> CLOUDS = List.of("minecraft:pipeline/clouds", "minecraft:pipeline/flat_clouds");
 
-	private static volatile String prelude, look, skyVertex, skyFragment, celestialVertex, sunriseVertex, starsVertex, cloudFragment, endSkyVertex, endSkyFragment;
+	private static volatile String prelude, look, skyVertex, skyFragment, celestialVertex, celestialFragment, sunriseVertex, starsVertex, cloudFragment, endSkyVertex, endSkyFragment;
 
 	private ShadeMsl() {
 	}
@@ -59,7 +57,7 @@ public final class ShadeMsl {
 
 	public static String prelude() {
 		if (prelude == null) {
-			prelude = "#define MCOPT_SHADE\n" + HAZE_DEFINES + resource("shade_look.metal") + "\n" + resource("shade_common.metal") + "\n" + resource("shade_soft.metal") + "\n" + resource("shade_clouds.metal") + "\n"
+			prelude = "#define MCOPT_SHADE\n" + HAZE_DEFINES + resource("shade_look.metal") + "\n" + resource("shade_common.metal") + "\n" + resource("shade_clouds.metal") + "\n"
 				+ resource("shade_m2.metal") + "\n"
 				+ resource("shade_dims.metal") + "\n"
 				+ mcopt.metal.shade.light.DynLightMsl.prelude()
@@ -69,16 +67,29 @@ public final class ShadeMsl {
 	}
 
 	public static String ownPrefix() {
-		return "#define MCOPT_SHADE\n" + look();
+		return "#define MCOPT_SHADE\n" + look()
+			+ (mcopt.metal.shade.light.DynLightMsl.COLOR ? "#define SHADE_COLOR_LIGHT\n" + resource("colorlight.metal") + "\n" : "");
 	}
 
 	public static final int PBR_MATERIALS = 1 << 8;
 
+	public static final int WOFF_SHIFT = 20, WOFF_SSR = 1, WOFF_REFL = 2, WOFF_SWELL = 4, WOFF_CAUSTICS = 8, WOFF_FOAM = 16, WOFF_PANO = 32,
+		WOFF_WSHADOW = 64, WOFF_RTR = 128, WOFF_GLINT = 256, WOFF_FAST = 512, WOFF_BITS = 10, WOFF_ALL = (1 << WOFF_BITS) - 1;
+	private static final String[] WOFF_NAMES = {"SSR", "REFL", "SWELL", "CAUSTICS", "FOAM", "PANO", "WSHADOW", "RTR", "GLINT", "FAST"};
+
+	static String waterOffDefines(int w) {
+		StringBuilder b = new StringBuilder();
+		for (int i = 0; i < WOFF_BITS; i++) if ((w & 1 << i) != 0) b.append("#define SHADE_WOFF_").append(WOFF_NAMES[i]).append(" 1\n");
+		return b.toString();
+	}
+
 	public static String ownFragmentSource(boolean translucent, int leanBits) {
 		return (ShadeConfig.HDR ? "#define MCOPT_HDR\n" : "") + (OWN_NONCE != null ? "#define SHADE_OWN_NONCE " + OWN_NONCE + "\n" : "")
 			+ ((leanBits & PBR_MATERIALS) != 0 ? "#define SHADE_PBR\n" : "")
-			+ leanDefines((leanBits & ~PBR_MATERIALS) << LEAN_SHIFT) + LEAN_TEST
-			+ (translucent ? "#define SHADE_OWN_TRANSLUCENT\n" : "") + prelude() + ShadeWeather.prelude(translucent)
+			+ leanDefines((leanBits & 255) << LEAN_SHIFT) + LEAN_TEST
+			+ (translucent ? "#define SHADE_OWN_TRANSLUCENT\n" + waterOffDefines(leanBits >>> WOFF_SHIFT) : "")
+			+ (!translucent && ShadeWater.MODULE && ShadeWater.CAUSTICS ? "#define SHADE_UW_CAUSTICS\n" : "")
+			+ prelude() + ShadeWeather.prelude(translucent)
 			+ (translucent && ShadeWater.MODULE ? ShadeWater.prelude() : "") + resource("terrain_own.metal");
 	}
 
@@ -144,7 +155,7 @@ public final class ShadeMsl {
 	}
 
 	public static String lut() {
-		return resource("shade_look.metal") + "\n" + resource("shade_common.metal") + "\n" + resource("shade_soft.metal") + "\n" + resource("sky_lut.metal");
+		return resource("shade_look.metal") + "\n" + resource("shade_common.metal") + "\n" + resource("sky_lut.metal");
 	}
 
 	private static final String WEATHER_SIGNATURE = "fragment main0_out main0(main0_in in [[stage_in]]";
@@ -290,6 +301,7 @@ public final class ShadeMsl {
 		skyVertex = skyStage("sky.vs.metal");
 		skyFragment = skyStage("sky.fs.metal");
 		celestialVertex = skyStage("celestial.vs.metal");
+		celestialFragment = skyStage("celestial.fs.metal");
 		sunriseVertex = skyStage("sunrise_sunset.vs.metal");
 		starsVertex = skyStage("stars.vs.metal");
 		cloudFragment = prelude() + resource("clouds.fs.metal");
@@ -299,14 +311,15 @@ public final class ShadeMsl {
 		List<String> matrices = List.of("DynamicTransforms", "Projection");
 		MetalShaderRegistry.register(SKY, new MetalShaderRegistry.Variant(generated -> skyVertex, generated -> skyFragment,
 			List.of("DynamicTransforms", "Projection", "Fog")));
-		MetalShaderRegistry.register(CELESTIAL, new MetalShaderRegistry.Variant(generated -> celestialVertex, null, matrices));
+		MetalShaderRegistry.register(CELESTIAL, new MetalShaderRegistry.Variant(generated -> celestialVertex, generated -> celestialFragment,
+			List.of("DynamicTransforms", "Projection", "Sampler0")));
 		MetalShaderRegistry.register(SUNRISE, new MetalShaderRegistry.Variant(generated -> sunriseVertex, null, matrices));
 		for (String name : CLOUDS) MetalShaderRegistry.register(name, new MetalShaderRegistry.Variant(null, generated -> cloudFragment, List.of("CloudInfo")));
 		MetalShaderRegistry.register(WEATHER, new MetalShaderRegistry.Variant(ShadeWeather.MODULE && ShadeWeather.SLANT ? ShadeMsl::weatherVertex : null,
 			ShadeMsl::weather, List.of()));
 		if (ShadeWeather.MODULE && ShadeWeather.LIGHTNING) MetalShaderRegistry.register(LIGHTNING, new MetalShaderRegistry.Variant(null, ShadeMsl::lightning, List.of()));
 		MetalShaderRegistry.register(STARS, new MetalShaderRegistry.Variant(generated -> starsVertex, null, matrices));
-		if (mcopt.metal.shade.dims.DimsConfig.DIMS || ShadeConfig.SOFT_DIMS) { // Russet: Soft's End sky without HDR too (far terrain)
+		if (mcopt.metal.shade.dims.DimsConfig.DIMS) {
 			MetalShaderRegistry.register(END_SKY, new MetalShaderRegistry.Variant(generated -> endSkyVertex, generated -> endSkyFragment,
 				List.of("DynamicTransforms", "Projection", "Sampler0")));
 		}

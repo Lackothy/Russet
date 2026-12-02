@@ -235,14 +235,18 @@ Own *mco_new(Ctx *ctx, const char *source, int compact, int fat, int cpuClip, ch
 			uint16_t k[6] = {b, (uint16_t) (b + 1), (uint16_t) (b + 2), (uint16_t) (b + 2), (uint16_t) (b + 3), b};
 			memcpy(idx + q * 6, k, sizeof k);
 		}
-		w->quadIdx = [ctx->device newBufferWithBytes:idx length:sizeof idx options:MTLResourceStorageModeShared];
+		id<MTLBuffer> qiStage = [ctx->device newBufferWithBytes:idx length:sizeof idx options:MTLResourceStorageModeShared];
+		w->quadIdx = mc_buffer_private(ctx, qiStage, sizeof idx);
+		[qiStage release];
 		uint16_t idxG[256 * 6];
 		for (int q = 0; q < 256; q++) {
 			uint16_t b = (uint16_t) (q * 4);
 			uint16_t k[6] = {b, (uint16_t) (b + 1), (uint16_t) (b + 2), (uint16_t) (b + 2), (uint16_t) (b + 3), b};
 			memcpy(idxG + q * 6, k, sizeof k);
 		}
-		w->quadIdxG = [ctx->device newBufferWithBytes:idxG length:sizeof idxG options:MTLResourceStorageModeShared];
+		id<MTLBuffer> qigStage = [ctx->device newBufferWithBytes:idxG length:sizeof idxG options:MTLResourceStorageModeShared];
+		w->quadIdxG = mc_buffer_private(ctx, qigStage, sizeof idxG);
+		[qigStage release];
 		return w;
 	}
 }
@@ -259,6 +263,57 @@ void *mco_contents(id<MTLBuffer> b) {
 
 void mco_shade(Own *w, int on) {
 	w->shade = on;
+}
+
+#define OWN_SWAY_BYTES 240
+static uint8_t ownSwayFrame[OWN_SWAY_BYTES];
+static uint8_t ownSwayShadow[OWN_SWAY_BYTES];
+static id<MTLTexture> ownSwayTex, ownSwayZero;
+static int ownSwayOn;
+
+void mco_sway_frame(const void *bytes) {
+	memcpy(ownSwayFrame, bytes, OWN_SWAY_BYTES);
+	const float *f = (const float *) ownSwayFrame;
+	ownSwayOn = ownSwayTex && f[12] >= 1.0f && (f[8] > 0 || f[9] > 0 || f[10] > 0 || f[11] > 0 || (f[14] > 0 && f[15] > 0));
+	float share;
+	memcpy(&share, (const uint8_t *) bytes + OWN_SWAY_BYTES, sizeof share);
+	memcpy(ownSwayShadow, ownSwayFrame, OWN_SWAY_BYTES);
+	float *g = (float *) ownSwayShadow;
+	g[8] *= share;
+	g[10] *= share;
+}
+
+void mco_sway_classes(id<MTLTexture> t) {
+	if (t == ownSwayTex) return;
+	[t retain];
+	[ownSwayTex release];
+	ownSwayTex = t;
+	if (!t) ownSwayOn = 0;
+}
+
+int mco_sway_bind(id<MTLRenderCommandEncoder> r, int b, int t, int moves) {
+	if (!ownSwayZero) {
+		MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:1 height:1 mipmapped:NO];
+		td.usage = MTLTextureUsageShaderRead;
+		td.storageMode = MTLStorageModeShared;
+		ownSwayZero = [r.device newTextureWithDescriptor:td];
+		uint32_t zero = 0;
+		[ownSwayZero replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&zero bytesPerRow:4];
+	}
+	static const uint8_t off[OWN_SWAY_BYTES];
+	int on = ownSwayOn && moves;
+	[r setVertexBytes:on ? (moves == 2 ? ownSwayShadow : ownSwayFrame) : off length:OWN_SWAY_BYTES atIndex:(NSUInteger) b];
+	[r setVertexTexture:on ? ownSwayTex : ownSwayZero atIndex:(NSUInteger) t];
+	return on;
+}
+
+static bool ownSwayKind(Own *w, int kind) {
+	return w->shade && (kind & 15) != 3;
+}
+
+static bool ownSwayMoves(int kind) {
+	int frag = kind & 15;
+	return frag == 1 || frag == 5 || frag == 6;
 }
 
 id<MTLLibrary> mco_library(Own *w) {
@@ -596,9 +651,11 @@ static id<MTLFunction> ownStage(Own *w, int kind, int vertex, int shadeHdr, char
 		lib = w->shadeLib[translucent];
 		name = @"shade_own_fs";
 	}
-	NSString *key = [NSString stringWithFormat:@"%@ %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d%@", name, vertex ? vsMode | translucent << 2 | quads << 3 : frag, half, lean, nonidx,
-		rev, tight, posonly, occA, occB, (kind >> 29) & 1, oracle, fogvert, fogvertAll, fogvertT, qflat, group ? @" g" : @""];
-	if (shadeHdr && !vertex) key = [key stringByAppendingFormat:@" hdr%d k%d", shadeHdr, (shadeHdr & 2) ? w->shadeKey : 0];
+	bool sway = vertex == 1 && ownSwayKind(w, kind);
+	NSString *key = [NSString stringWithFormat:@"%@ %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d%@%@", name, vertex ? vsMode | translucent << 2 | quads << 3 : frag, half, lean, nonidx,
+		rev, tight, posonly, occA, occB, (kind >> 29) & 1, oracle, fogvert, fogvertAll, fogvertT, qflat, group ? @" g" : @"", sway ? @" s" : @""];
+	if (shadeHdr && !vertex) key = [key stringByAppendingFormat:@" hdr%d k%d%@", shadeHdr, (shadeHdr & 2) ? w->shadeKey : 0,
+		(shadeHdr & 2) && ((unsigned) kind >> 31) ? @" wf" : @""];
 	id<MTLFunction> fn = w->functions[key];
 	if (fn) return fn;
 	NSError *e = nil;
@@ -633,6 +690,10 @@ static id<MTLFunction> ownStageMake(Own *w, id<MTLLibrary> lib, NSString *name, 
 	[cv setConstantValue:&qflat type:MTLDataTypeBool atIndex:21];
 	[cv setConstantValue:&fogvertT type:MTLDataTypeBool atIndex:20];
 	if (group) [cv setConstantValue:&group type:MTLDataTypeBool atIndex:25];
+	if (vertex == 1 && ownSwayKind(w, kind)) {
+		bool sway = true;
+		[cv setConstantValue:&sway type:MTLDataTypeBool atIndex:26];
+	}
 	if (vertex) {
 		bool cmp = w->compact != 0, fatv = w->fat != 0, clipv = w->cpuClip != 0, tr = translucent != 0;
 		[cv setConstantValue:&cmp type:MTLDataTypeBool atIndex:1];
@@ -650,6 +711,10 @@ static id<MTLFunction> ownStageMake(Own *w, id<MTLLibrary> lib, NSString *name, 
 		if (shadeHdr & 1) {
 			bool hdr = true;
 			[cv setConstantValue:&hdr type:MTLDataTypeBool atIndex:40];
+		}
+		if ((shadeHdr & 2) && ((unsigned) kind >> 31)) {
+			bool wfar = true;
+			[cv setConstantValue:&wfar type:MTLDataTypeBool atIndex:41];
 		}
 	}
 	return [lib newFunctionWithName:name constantValues:cv error:e];
@@ -953,6 +1018,7 @@ int mco_draw(Own *w, Enc *enc, int cutout, const void *frame, int frameLength, i
 	}
 drawCall:
 	if (w->vcount && !mesh) [r setVertexBuffer:w->vcount offset:0 atIndex:28];
+	if (!mesh && ownSwayKind(w, cutout)) mco_sway_bind(r, 30, 28, ownSwayMoves(cutout));
 	if (cutout & (1 << 30)) {
 		[r setVertexBuffer:w->oracleKept offset:0 atIndex:26];
 		[r setVertexBytes:&w->oracleFrame length:4 atIndex:27];
@@ -1130,8 +1196,13 @@ void mco_frag_a1_exact(Own *w, int mode, int lists, int listCap, int set) {
 }
 
 int mco_a1_sh = 2;
-static void ownA1Bind(Own *w, id<MTLComputeCommandEncoder> c) {
+static void ownA1Bind(Own *w, id<MTLComputeCommandEncoder> c, id<MTLBuffer> fallback) {
 	uint32_t k[4] = {0, 0, 0, A1_REGION};
+	if (w->shade) {
+		[c setBuffer:fallback offset:0 atIndex:22];
+		[c setBuffer:fallback offset:0 atIndex:24];
+		[c setBuffer:fallback offset:0 atIndex:26];
+	}
 	uint32_t lo = w->a1MaskSet ? w->a1MaskLo : (w->a1Lists >= 32 ? 0xFFFFFFFFu : (1u << w->a1Lists) - 1);
 	uint32_t hi = w->a1MaskSet ? w->a1MaskHi : (w->a1Lists >= 64 ? 0xFFFFFFFFu : w->a1Lists > 32 ? (1u << (w->a1Lists - 32)) - 1 : 0);
 	if (w->a1Mode && (lo | hi) && w->a1ListCap > 0 && !w->exactAllocFailed) {
@@ -1290,7 +1361,7 @@ void mco_frag_cull(Own *w, Enc *enc, const void *frame, int frameLength, const v
 			[c setBuffer:w->uoccBArgs offset:0 atIndex:15];
 		}
 		ownBindSolid(w, c);
-		ownA1Bind(w, c);
+		ownA1Bind(w, c, sections);
 		[c setBuffer:w->tieRing ? w->tieRing : sections offset:0 atIndex:30];
 		[c setComputePipelineState:w->fragReset];
 		NSUInteger resetThreads = (NSUInteger) MAX(listCount, 32);
@@ -1488,11 +1559,15 @@ static void ownPyramid(Own *w, Enc *enc, id<MTLComputeCommandEncoder> c, id<MTLT
 	if (skip > 0 && w->hizMips < skip + 5) skip = 0;
 	if (mco_hiz_tiled && skip > 0) {
 		uint32_t k = (uint32_t) skip;
+		int tilePx = (int) scale * (16 << skip);
+		NSUInteger fullX = (NSUInteger) ((hw >> skip) / 16), fullY = (NSUInteger) ((hh >> skip) / 16);
+		NSUInteger tgx = MIN(fullX, (NSUInteger) (((int) sizes[0] + tilePx - 1) / tilePx + 1));
+		NSUInteger tgy = MIN(fullY, (NSUInteger) (((int) sizes[1] + tilePx - 1) / tilePx + 1));
 		[c setComputePipelineState:w->hizTileGS];
 		[c setTexture:depth atIndex:0];
 		for (int i = 0; i < 5; i++) [c setTexture:w->hizViews[skip + i] atIndex:(NSUInteger) (1 + i)];
 		[c setBytes:&k length:4 atIndex:0];
-		[c dispatchThreadgroups:MTLSizeMake((NSUInteger) (hw >> skip) / 16, (NSUInteger) (hh >> skip) / 16, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+		[c dispatchThreadgroups:MTLSizeMake(MAX(1, tgx), MAX(1, tgy), 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 		[c setComputePipelineState:w->hizPad];
 		int i = skip + 5;
 		for (; i < w->hizMips; i++) {
@@ -1516,10 +1591,14 @@ static void ownPyramid(Own *w, Enc *enc, id<MTLComputeCommandEncoder> c, id<MTLT
 		return;
 	}
 	if (mco_hiz_tiled && w->hizMips >= 5) {
+		int tilePx = (int) scale * 16;
+		NSUInteger fullX = (NSUInteger) (hw / 16), fullY = (NSUInteger) (hh / 16);
+		NSUInteger tgx = MIN(fullX, (NSUInteger) (((int) sizes[0] + tilePx - 1) / tilePx + 1));
+		NSUInteger tgy = MIN(fullY, (NSUInteger) (((int) sizes[1] + tilePx - 1) / tilePx + 1));
 		[c setComputePipelineState:mco_hiz_gather && w->hizTileG ? w->hizTileG : w->hizTile];
 		[c setTexture:depth atIndex:0];
 		for (int i = 0; i < 5; i++) [c setTexture:w->hizViews[i] atIndex:(NSUInteger) (1 + i)];
-		[c dispatchThreadgroups:MTLSizeMake((NSUInteger) hw / 16, (NSUInteger) hh / 16, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+		[c dispatchThreadgroups:MTLSizeMake(MAX(1, tgx), MAX(1, tgy), 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 		[c setComputePipelineState:w->hizPad];
 		int i = 5;
 		for (; i < w->hizMips; i++) {

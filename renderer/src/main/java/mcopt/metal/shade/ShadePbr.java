@@ -40,6 +40,9 @@ public final class ShadePbr {
 		}
 		pending = new Atlas(a.mcopt$adWidth(), a.mcopt$adHeight(), a.mcopt$adMaxMip() + 1, List.copyOf(sprites));
 		attempted = false;
+		List<ShadeFoliage.Sprite> foliage = new ArrayList<>(sprites.size());
+		for (Sprite s : sprites) foliage.add(new ShadeFoliage.Sprite(s.name().getPath(), s.x() + s.pad(), s.y() + s.pad(), s.w(), s.h()));
+		ShadeFoliage.atlasUploaded(pending.w(), pending.h(), foliage);
 	}
 
 	static void frame() {

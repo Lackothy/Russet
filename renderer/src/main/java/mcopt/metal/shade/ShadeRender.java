@@ -88,6 +88,18 @@ public final class ShadeRender {
 		}
 	}
 
+	public static long textureCpu(int width, int height, String label) {
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			long t = ShadeNative.textureCpu(ShadeBindings.ctx(), Math.max(1, width), Math.max(1, height), 1, MemoryUtil.memAddress(stack.UTF8(label)));
+			if (t == 0) throw new IllegalStateException("shade texture " + label + " " + width + "x" + height);
+			return t;
+		}
+	}
+
+	public static void upload(long texture, int x, int y, int w, int h, long bytes, int rowBytes) {
+		ShadeNative.textureUpload(texture, 0, x, y, w, h, bytes, rowBytes);
+	}
+
 	public static int width(long texture) {
 		return ShadeNative.textureWidth(texture);
 	}
@@ -104,6 +116,20 @@ public final class ShadeRender {
 			ShadeNative.pass(enc, pipeline, target, load, t, n, params == null ? 0 : MemoryUtil.memAddress(params), params == null ? 0 : params.remaining(),
 				MemoryUtil.memAddress(stack.UTF8(label)));
 		}
+	}
+
+	public static void passPlain(long enc, long pipeline, long target, int load, long @Nullable [] textures, @Nullable ByteBuffer params, boolean bindGpu, String label) {
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			int n = textures == null ? 0 : textures.length;
+			long t = stack.nmalloc(8, Math.max(1, n) * 8);
+			for (int i = 0; i < n; i++) MemoryUtil.memPutAddress(t + i * 8L, textures[i]);
+			ShadeNative.passPlain(enc, pipeline, target, load, t, n, params == null ? 0 : MemoryUtil.memAddress(params), params == null ? 0 : params.remaining(),
+				bindGpu ? 1 : 0, MemoryUtil.memAddress(stack.UTF8(label)));
+		}
+	}
+
+	public static void exposureRun(long enc, long histPso, long expPso, long histTex) {
+		ShadeNative.exposureRun(enc, histPso, expPso, histTex);
 	}
 
 	public static void dispatch(long enc, long pipeline, int width, int height, int tw, int th, long @Nullable [] textures, @Nullable ByteBuffer params,

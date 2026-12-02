@@ -1,5 +1,3 @@
-// Modified for Russet: user2.z, the day sky's blue down to the horizon; w, leaves' sun in the canopy's shadow; the Soft look
-// (soft0..5, shadeSoft, its display transform and inverse).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -72,14 +70,10 @@ struct ShadeLook {
 	float4 user0;
 	float4 user1;
 	float4 user2;
-	float4 user3;         // 1072 x Natural lighting daylight strength 0..2 (0 = Current, 1 = original Natural), y signed normal strength (negative flips Y), z specular, w emission (0 without PBR)
-	// Russet: the Soft look (tier.z 3, ShadeSoft.java, after Mellow's colours, light and fog), linear, before exposure
-	float4 soft0;
-	float4 soft1;
-	float4 soft2;
-	float4 soft3;
-	float4 soft4;
-	float4 soft5;
+	float4 user3;
+	float4 user4;
+	float4 look2a;
+	float4 look2b;
 };
 
 #define SHADE_FEATURE_HDR 1
@@ -111,76 +105,27 @@ struct ShadeResources {
 	texture2d<half> shadowTint;
 	texture2d<float> pbrNormal;
 	texture2d<float> pbrSpecular;
-	texture2d<half> reserved9;
-	texture2d<half> reserved10;
+	texture2d<half> waterOpen;
+	texture2d<half> reflPano;
 	texture2d<half> aurora;
 	texture2d<half> cloudShadow;
 	texture2d<half> cloudDome;
 	texture2d<half> cloudScreen;
-	texture2d<half> reserved15;
+	texture2d<half> waterSwell;
 };
 
 static inline float shadeAirSky(constant ShadeLook &L) { return L.clock2.z > 0.5 ? L.clock2.y : 1.0; }
 static inline bool shadeAirSmooth(constant ShadeLook &L) { return L.clock2.z > 0.5; }
 static inline float shadeAirSun(constant ShadeLook &L) { return L.clock2.w; }
 
-static inline float3 shadeSrgbToLinearExact(float3 c) {
-	return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
-}
-static inline float3 shadeLinearToSrgbExact(float3 c) {
-	return select(1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055, c * 12.92, c <= 0.0031308);
-}
-
-// ---- Russet: the Soft look's display transform (Mellow's: exposure, Uchimura's curve, gamma 2.2, vibrance 1.2) ------------
-// Uchimura 2017, "HDR theory and practice", as written in glsl-tone-map (https://github.com/dmnsgn/glsl-tone-map, Copyright (C)
-// 2019 Damien Seguin, MIT License) and used by Mellow (https://modrinth.com/shader/mellow, Copyright (c) 2026 TheCMK, MIT License),
-// with Mellow's parameters; vibrance as Mellow's apply_vibrance. Licences: LICENSES/MIT-glsl-tone-map.txt, LICENSES/MIT-Mellow.txt.
-static inline bool shadeSoft(constant ShadeLook &L) { return L.tier.z == 3; }
-
-static inline float3 shadeUchimura(float3 x) {
-	const float P = 1.0, a = 1.0, m = 0.22, l = 0.4, c = 1.33, b = 0.0;
-	const float l0 = ((P - m) * l) / a, S0 = m + l0, S1 = m + a * l0, C2 = (a * P) / (P - S1), CP = -C2 / P;
-	float3 w0 = 1.0 - smoothstep(0.0, m, x);
-	float3 w2 = step(m + l0, x);
-	float3 w1 = 1.0 - w0 - w2;
-	float3 T = m * pow(max(x / m, 1e-9), float3(c)) + b;
-	float3 S = P - (P - S1) * exp(CP * (x - S0));
-	float3 Lin = m + a * (x - m);
-	return T * w0 + Lin * w1 + S * w2;
-}
-
-static inline float3 shadeUchimuraInverse(float3 y) {
-	float3 x = y;
-	for (int i = 0; i < 4; i++) {
-		float3 t = saturate(x / 0.22);
-		float3 w0 = 1.0 - t * t * (3.0 - 2.0 * t);
-		float3 T = 0.22 * pow(max(t, 1e-6), float3(1.33));
-		float3 dT = 1.33 * pow(max(t, 1e-6), float3(0.33));
-		float3 d = 1.0 + (dT - 1.0) * w0 - (T - x) * (6.0 * t * (1.0 - t) / 0.22);
-		x = clamp(x - (x + (T - x) * w0 - y) / max(d, 0.05), 0.0, 0.22);
-	}
-	float3 shoulder = 0.532 - log(max((1.0 - y) / 0.468, 1e-6)) / 2.1367521;
-	return select(select(y, x, y < 0.22), shoulder, y >= 0.532);
-}
-
-static inline float3 shadeSoftVibrance(float3 c, float k) {
-	float mn = min(c.r, min(c.g, c.b)), mx = max(c.r, max(c.g, c.b));
-	float sat = (1.0 - saturate(mx - mn)) * saturate(1.0 - mx) * dot(c, float3(0.299, 0.587, 0.114)) * 5.0;
-	return mix(c, mix(float3((mn + mx) * 0.5), c, k), sat);
-}
-
-static inline float3 shadeSoftEncode(float3 x) {
-	float3 y = saturate(shadeUchimura(max(x, 0.0)));
-	return saturate(shadeSoftVibrance(pow(y, 1.0 / 2.2), 1.2));
-}
-
 static inline float3 shadeRows(const constant float4 *m, float3 c) {
 	return float3(dot(m[0].xyz, c), dot(m[1].xyz, c), dot(m[2].xyz, c));
 }
 
 static inline float3 shadeLottes(float3 x, float4 t) {
-	float3 xa = pow(max(x, 1e-7), float3(t.x));
-	float3 xad = pow(max(x, 1e-7), float3(t.x * t.y));
+	float3 lx = log2(max(x, 1e-7)) * t.x;
+	float3 xa = exp2(lx);
+	float3 xad = exp2(lx * t.y);
 	return xa / (xad * t.z + t.w);
 }
 
@@ -198,15 +143,20 @@ static inline float3 shadeLottesInverse(float3 y, float4 t) {
 }
 
 static inline float3 shadeDisplay(float3 x, constant ShadeLook &L) {
-	if (shadeSoft(L)) return shadeSrgbToLinearExact(shadeSoftEncode(x)); // Russet: the Soft look (shadeFinalEncode applies sRGB's curve)
 	float3 c = max(shadeRows(L.gradeIn, max(x, 0.0)), 0.0);
 	c = min(shadeLottes(c, L.tonemap), L.output.x);
 	float3 y = max(shadeRows(L.gradeOut, c), 0.0);
 	return max(y * L.grade3.rgb + L.grade2.rgb, 0.0);
 }
 
+static inline float3 shadeSrgbToLinearExact(float3 c) {
+	return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
+}
+static inline float3 shadeLinearToSrgbExact(float3 c) {
+	return select(1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055, c * 12.92, c <= 0.0031308);
+}
+
 static inline float3 shadeLdrToHdr(float3 srgb, constant ShadeLook &L) {
-	if (shadeSoft(L)) return shadeUchimuraInverse(min(pow(saturate(srgb), 2.2), 0.98)); // Russet: the Soft look (vibrance not undone)
 	float3 y = shadeSrgbToLinearExact(saturate(srgb));
 	y = (y - L.grade2.rgb) / max(L.grade3.rgb, 1e-3);
 	y = clamp(shadeRows(L.gradeOutInv, max(y, 0.0)), 0.0, L.output.w);

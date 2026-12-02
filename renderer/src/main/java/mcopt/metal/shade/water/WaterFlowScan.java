@@ -39,7 +39,8 @@ public final class WaterFlowScan {
 	}
 
 	static void update(ClientLevel level, double x, double y, double z) {
-		if (level == null) {
+		if (level == null || level.dimension() != net.minecraft.world.level.Level.OVERWORLD
+			|| mcopt.metal.shade.Live.f("mcopt.shade.water.falls", 1f, 0f, 2f) <= 0f) {
 			lastLevel = null;
 			return;
 		}
@@ -49,26 +50,34 @@ public final class WaterFlowScan {
 			seenThisPass = false;
 			lastSeen = Long.MIN_VALUE / 2;
 		}
+		long nowNs = System.nanoTime();
+		if (nowNs - lastSeen < HOLD_NANOS / 2) return;
 		int csx = (int) Math.floor(x) >> 4, csy = (int) Math.floor(y) >> 4, csz = (int) Math.floor(z) >> 4;
 		int minSy = level.getMinSectionY(), count = level.getSectionsCount();
 		for (int n = 0; n < COLUMNS_PER_FRAME; n++) {
 			int sx = csx - RANGE + cursor % SIDE, sz = csz - RANGE + cursor / SIDE;
 			LevelChunk chunk = level.getChunkSource().getChunk(sx, sz, ChunkStatus.FULL, false);
 			if (chunk != null) {
-				for (int sy = csy - RANGE; sy <= csy + RANGE && !seenThisPass; sy++) {
+				for (int sy = csy - RANGE; sy <= csy + RANGE; sy++) {
 					int index = sy - minSy;
 					if (index < 0 || index >= count) continue;
 					LevelChunkSection section = chunk.getSection(index);
-					if (!section.hasOnlyAir() && section.getStates().maybeHas(MOVING)) seenThisPass = true;
+					if (!section.hasOnlyAir() && section.getStates().maybeHas(MOVING)) {
+						seenThisPass = true;
+						break;
+					}
 				}
 			}
-			if (++cursor == SIDE * SIDE) {
-				if (seenThisPass) lastSeen = System.nanoTime();
+			if (seenThisPass) {
+				lastSeen = nowNs;
 				cursor = 0;
 				seenThisPass = false;
+				break;
+			}
+			if (++cursor == SIDE * SIDE) {
+				cursor = 0;
 			}
 		}
-		if (seenThisPass) lastSeen = System.nanoTime();
 		boolean now = near();
 		if (now != logged) {
 			logged = now;

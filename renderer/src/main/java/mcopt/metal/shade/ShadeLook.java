@@ -1,6 +1,3 @@
-// Modified for Russet: Russet's look (RussetLook) scales the settings it names; user2.z, the day sky's blue down to the horizon
-// (user.horizonBlue), and w, leaves' sun in the canopy's shadow (user.leafGlow); the Soft style (soft0..5, ShadeSoft, and its
-// display transform's inverse in ldrToHdr).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -23,16 +20,14 @@ import java.nio.ByteOrder;
 import org.joml.Matrix4f;
 
 public final class ShadeLook {
-	public static final int SIZE = 1184; // Russet: 1088 + the Soft style's soft0..5
-	// Byte offsets of struct ShadeLook (shade_look.metal).
+	public static final int SIZE = 1136;
 	public static final int VIEW_PROJ = 0, PREV_VIEW_PROJ = 64, CELESTIAL = 128, CLOUD_SHADOW_VP = 192, SUN_GEOM = 256, SUN_ART = 272, AMBIENT_ART = 288,
 		BOUNCE = 304, GRADE0 = 320, GRADE1 = 336, GRADE2 = 352, GRADE3 = 368, TONEMAP = 384, OUTPUT = 400, BLOOM = 416, FOG_R = 432, FOG_M = 448,
 		FOG_MISC = 464, VL = 480, WET = 496, WIND = 512, CLOUDS0 = 528, CLOUDS1 = 544, WATER_SHADOW = 560, WATER = 576, WATER_ABS = 592, TINT_RECT = 608,
 		EYE = 624, SKY_GOLD_H = 640, SKY_GOLD_Z = 656, NIGHT = 672, SSR = 688, CLOCK2 = 704, RENDER_SCALE = 720, EXPOSURE_CFG = 736, DIM_TINT = 752, FLASH = 768,
 		DT = 784, TIER = 800, GRADE_IN = 816, GRADE_OUT = 864, GRADE_IN_INV = 912, GRADE_OUT_INV = 960, EXPOSURE_REF = 1008,
-		USER0 = 1024, USER1 = 1040, USER2 = 1056, USER3 = 1072,
-		// Russet: the Soft style's colours (ShadeSoft)
-		SOFT0 = 1088;
+		USER0 = 1024, USER1 = 1040, USER2 = 1056, USER3 = 1072, USER4 = 1088,
+		LOOK2A = 1104, LOOK2B = 1120;
 	static final String U = "mcopt.shade.user.";
 
 	public static final int FEATURE_HDR = 1, FEATURE_BLOOM = 2, FEATURE_AUTO_EXPOSURE = 4, FEATURE_PCSS = 8, FEATURE_STARS = 16, FEATURE_HAZE = 32,
@@ -62,6 +57,7 @@ public final class ShadeLook {
 	private static final float[][] SKY_ROSE = {{-6, 0f}, {-3, 0.32f}, {0, 0.64f}, {4, 0.70f}, {9, 0.56f}, {16, 0.28f}, {26, 0.07f}, {34, 0f}};
 	public float skyRose;
 	private static final float[] ROSE_LOOK = {1f, 1.15f, 0.6f};
+	static final float ROSE_AMOUNT = 0.25f;
 	private static boolean roseOn() {
 		return ShadeConfig.flag("mcopt.shade.skyRose", true);
 	}
@@ -90,17 +86,41 @@ public final class ShadeLook {
 	public float toneB, toneBeta, inset, exposureRef;
 	public float starBrightness, moonPhaseAngle, borderRadius;
 	private float eyeSky = 1f;
+	public float outdoor = 1f;
+	public static volatile boolean caveAirOff;
+	private static volatile float leanBorderStart;
+
+	public static float leanBorderStart() {
+		return leanBorderStart;
+	}
+	private final Matrix4f scratchMat = new Matrix4f();
+	private final float[] scratchGold = new float[7];
+	public float goldenMist;
+	private int vlAirFrame = -100;
 	float rainFog;
 	private final float[] waterTint = new float[4];
 	private final float[][] gradeIn = new float[3][3], gradeOut = new float[3][3], gradeInInv = new float[3][3], gradeOutInv = new float[3][3];
 	private final Matrix4f celestial = new Matrix4f();
 	private boolean snapExposure = true;
+	private boolean snapped;
 	private float dt;
 	private int features;
 	private int frames;
 
+	float dt() {
+		return this.dt;
+	}
+
+	boolean snapped() {
+		return this.snapped;
+	}
+
 	public void snapExposure() {
 		this.snapExposure = true;
+	}
+
+	public void markVlAir() {
+		this.vlAirFrame = this.frames;
 	}
 
 	public void update(ShadeFrame f, int moonPhaseIndex, float dtSeconds) {
@@ -131,17 +151,40 @@ public final class ShadeLook {
 			this.mistSigma *= 1f - 0.1f * lowSun;
 			this.whiteBalance += 8f * lowSun;
 		}
+		// (2026-11 godrays, C4) the golden-hour mist toward Photon's: its Mie density by the time of day (x 1e-3 / block at the mist's
+		// base: 7 in the morning, 5 in the evening, from about -6 to 12 degrees of sun, 0.1 at noon, plus 2 in the blue hour; its
+		// midnight term is left out, nights stay as they were), times mcopt.shade.vl.goldenMist (live, 0..1.5; 0 = as before, 1 =
+		// Photon's own density), never below ours (noon keeps ours). Only while the VL air mode cuts it with the shadows of hills,
+		// trees and clouds (it ran last frame): unshadowed, denser mist is a veil. Rain and the player's mist multiply it below.
+		// Portions adapted from Photon Shaders by Benjamin Stott ("sixthsurge"), MIT License, commit 26c2906e (full text:
+		// LICENSES/MIT-Photon.txt): program/c0_vl.vsh (air_fog_mie_coeff: the densities and the blue hour) and shaders.properties
+		// (the time uniforms me_fade, me_weight, time_sunrise, time_noon, time_sunset)
+		// (2026-11 clouds: 1.2 -> 1.0, Photon's own density. Gael wants Photon's golden hour; at 1.2, and 7 in the morning, the mist
+		// veiled the whole low sky and the clouds into one peach haze; the shafts stay, run at-e)
+		// (1.2.9, Gael 2026-11-23 "the fog is excessive": 1.0 -> 0.5, and back to the day's by 30 degrees of sun instead of ~50, below;
+		// measured against Photon MIT at his lake: the near field keeps its contrast, the far land still melts into the morning haze)
+		float gm = this.frames - this.vlAirFrame <= 2 ? Live.f("mcopt.shade.vl.goldenMist", 0.5f, 0f, 1.5f) : 0f;
+		this.goldenMist = gm;
+		if (gm > 0f) {
+			float mistEnd = Live.f("mcopt.shade.vl.goldenMistEnd", 30f, 12f, 90f);
+			float fade = sunY < 0.18f ? 0.37f + 1.2f * Math.max(0f, -sunY) : 1f / ((float) Math.sin(Math.toRadians(mistEnd)) - 0.18f);
+			float me = Math.max(0f, Math.min(1f, 1f - fade * Math.abs(sunY - 0.18f)));
+			me *= me;
+			float blue = linearStep(0.05f, 1f, (float) Math.exp(-190.0 * (sunY + 0.07283) * (sunY + 0.07283)));
+			float photon = (this.rising > 0f ? 7f : 5f) * me + (sunY > 0f ? 0.1f * (1f - me) : 0f) + 2f * blue;
+			this.mistSigma = Math.max(this.mistSigma, gm * photon / MIST_SCALE);
+		}
 		float[] sg = SKY_GOLD[SKY_GOLD.length - 1];
 		if (this.elevation <= SKY_GOLD[0][0]) sg = SKY_GOLD[0];
 		for (int i = 0; i + 1 < SKY_GOLD.length; i++) {
 			if (this.elevation >= SKY_GOLD[i][0] && this.elevation < SKY_GOLD[i + 1][0]) {
 				float t = (this.elevation - SKY_GOLD[i][0]) / (SKY_GOLD[i + 1][0] - SKY_GOLD[i][0]);
-				sg = new float[7];
+				sg = this.scratchGold;
 				for (int c = 1; c < 7; c++) sg[c] = SKY_GOLD[i][c] + (SKY_GOLD[i + 1][c] - SKY_GOLD[i][c]) * t;
 				break;
 			}
 		}
-		float goldK = (this.rising > 0f ? 0.7f : 1f) * (1f - rain) * Live.f(U + "sunset", 1f, 0f, 2f) * RussetLook.SUNSET;
+		float goldK = (this.rising > 0f ? 0.7f : 1f) * (1f - rain) * Live.f(U + "sunset", 1f, 0f, 2f);
 		for (int c = 0; c < 6; c++) this.skyGold[c] = 1f + (sg[c + 1] - 1f) * goldK;
 		float rose = 0f;
 		for (int i = 0; i + 1 < SKY_ROSE.length; i++) {
@@ -151,7 +194,7 @@ public final class ShadeLook {
 				break;
 			}
 		}
-		this.skyRose = roseOn() ? rose * goldK * ROSE_LOOK[look] : 0f;
+		this.skyRose = roseOn() ? rose * goldK * ROSE_LOOK[look] * Live.f("mcopt.shade.skyRoseAmount", ROSE_AMOUNT, 0f, 2f) : 0f;
 		ShadeSky.sunsetArt = ShadeConfig.flag("mcopt.shade.sunsetArt", true);
 		float rainFog = rain * Live.f(U + "rainFog", 1f, 0f, 3f);
 		this.rainFog = rainFog;
@@ -163,17 +206,27 @@ public final class ShadeLook {
 		this.mistSigma *= 1f + 4f * rainFog;
 		this.whiteBalance -= 10f * rain;
 		this.lightMul *= 1f - 0.1f * thunder;
-		this.saturation *= ShadeSettings.saturation() * RussetLook.SATURATION;
-		this.contrast *= Live.f(U + "contrast", 1f, 0.7f, 1.4f) * RussetLook.CONTRAST;
+		this.outdoor = Live.b("mcopt.shade.caveGrade", true) ? smooth(0f, 0.5f, this.eyeSky) : 1f;
+		if (this.outdoor < 1f) {
+			float[] day = keyframe(45f);
+			float in = 1f - this.outdoor;
+			this.whiteBalance += (day[K_WB] - this.whiteBalance) * in;
+			this.contrast += (day[K_CONTRAST] * PRESET_CONTRAST[look] - this.contrast) * in;
+			this.saturation += (day[K_SAT] + PRESET_SAT[look] - this.saturation) * in;
+			this.bloomMix += (day[K_BLOOM] * PRESET_BLOOM[look] - this.bloomMix) * in;
+		}
+		this.saturation *= ShadeSettings.saturation();
+		this.contrast *= Live.f(U + "contrast", 1f, 0.7f, 1.4f);
 		this.bloomMix *= ShadeSettings.bloom();
-		this.mistSigma *= Live.f(U + "mist", 1f, 0f, 3f) * RussetLook.MIST;
+		this.mistSigma *= Live.f(U + "mist", 1f, 0f, 3f);
 		this.chromaGamma *= Live.f(U + "sunColor", 1f, 0.5f, 1.6f);
-		this.whiteBalance += Live.f(U + "temperature", 0f, -60f, 60f) + RussetLook.WARMTH;
+		this.whiteBalance += Live.f(U + "temperature", 0f, -60f, 60f);
 		float lightK = f.sky.sunLight ? Live.f(U + "sunLight", 1f, 0.2f, 3f) : Live.f(U + "moonLight", 1f, 0.2f, 4f);
-		float skyK = Live.f(U + "skyLight", 1f, 0.2f, 3f) * RussetLook.SKY_LIGHT;
+		float skyK = Live.f(U + "skyLight", 1f, 0.2f, 3f);
 		for (int i = 0; i < 3; i++) this.ambientTint[i] *= skyK;
 		if (f.naturalLighting > 0f) lightK *= 1f + 0.35f * f.naturalLighting;
 		gradeLight(f.sky.light, f.sky.sunLight ? this.chromaGamma : 1f, this.lightMul * lightK);
+		look2Pre(f, rain);
 		float mired = 1e6f / 6504f + this.whiteBalance;
 		float[] target = blackbody(1e6f / Math.max(mired, 20f)), d65 = blackbody(6504f);
 		for (int i = 0; i < 3; i++) this.wbGain[i] = 1f + (target[i] / d65[i] - 1f) * 0.5f;
@@ -191,7 +244,8 @@ public final class ShadeLook {
 		satMatrix(sOut, this.gradeOut);
 		invert(this.gradeIn, this.gradeInInv);
 		invert(this.gradeOut, this.gradeOutInv);
-		this.exposureRef = f.exposure * (float) Math.pow(2, ShadeSettings.ev() + Live.f(U + "nightEv", 0f, -2f, 3f) * night - 0.7f * rain);
+		this.exposureRef = f.exposure * (float) Math.pow(2, ShadeSettings.ev() + Live.f(U + "nightEv", 0f, -2f, 3f) * night - 0.7f * rain * this.outdoor
+			+ this.l2Ev * this.outdoor);
 		this.eyeSky += (f.eyeSkyLight / 15f - this.eyeSky) * (1f - (float) Math.exp(-this.dt / 1.5f));
 		this.starBrightness = f.starBrightness * (1f - rain) * Live.f(U + "stars", 1f, 0f, 4f);
 		this.moonPhaseAngle = (float) Math.toRadians(45.0 * Math.floorMod(moonPhaseIndex, 8));
@@ -205,7 +259,9 @@ public final class ShadeLook {
 		if (ShadeConfig.HDR) bits |= FEATURE_HDR;
 		if (ShadeConfig.BLOOM) bits |= FEATURE_BLOOM;
 		if (ShadeConfig.AUTO_EXPOSURE) bits |= FEATURE_AUTO_EXPOSURE;
-		if (Live.b("mcopt.shade.pcss", ShadeConfig.PCSS)) bits |= FEATURE_PCSS;
+		boolean pcss = Live.b("mcopt.shade.pcss", ShadeConfig.PCSS)
+			&& (!mcopt.metal.shade.shadow.ShadowPass.lightIsMoon() || Live.b("mcopt.shade.nightPcss", false));
+		if (pcss) bits |= FEATURE_PCSS;
 		if (Live.b("mcopt.shade.stars", ShadeConfig.STARS)) bits |= FEATURE_STARS;
 		if (Live.b("mcopt.shade.haze", ShadeConfig.HAZE)) bits |= FEATURE_HAZE;
 		if (Live.b("mcopt.shade.light2", ShadeConfig.LIGHT2)) bits |= FEATURE_LIGHT_V2;
@@ -214,13 +270,10 @@ public final class ShadeLook {
 
 	public void pack(ByteBuffer out, ShadeFrame f) {
 		ByteBuffer b = out.duplicate().order(ByteOrder.LITTLE_ENDIAN);
-		// Russet: the Soft style is Mellow's fixed exposure and its own curve and vibrance (shade_look.metal shadeSoftEncode): no
-		// metering, grade vibrance, night blue shift, black floor or vignette, and its own fog in place of the haze
-		boolean soft = ShadeSoft.on();
-		new Matrix4f().translation(-f.jitterX, -f.jitterY, 0f).mul(f.viewProj).get(VIEW_PROJ, b);
-		new Matrix4f().translation(-f.prevJitterX, -f.prevJitterY, 0f).mul(f.prevViewProj).get(PREV_VIEW_PROJ, b);
+		this.scratchMat.translation(-f.jitterX, -f.jitterY, 0f).mul(f.viewProj).get(VIEW_PROJ, b);
+		this.scratchMat.translation(-f.prevJitterX, -f.prevJitterY, 0f).mul(f.prevViewProj).get(PREV_VIEW_PROJ, b);
 		this.celestial.get(CELESTIAL, b);
-		new Matrix4f().get(CLOUD_SHADOW_VP, b);
+		this.scratchMat.identity().get(CLOUD_SHADOW_VP, b);
 		put4(b, WATER_SHADOW, mcopt.metal.shade.water.ShadeWater.shadowSoft(), mcopt.metal.shade.dh.ShadeDh.LOADED
 			? mcopt.metal.shade.dh.ShadeDh.directFlag(ShadeConfig.HDR && ShadePost.active() && !ShadeBindings.fallback()) : 0f,
 			mcopt.metal.shade.water.ShadeWater.shadowContact(),
@@ -229,27 +282,35 @@ public final class ShadeLook {
 			(float) Math.toRadians(this.elevation));
 		float[] l = f.sky.light;
 		put4(b, SUN_ART, l[0], l[1], l[2], 1f);
-		put4(b, AMBIENT_ART, this.ambientTint[0], this.ambientTint[1], this.ambientTint[2], 0.06f * (1f - 0.7f * f.rain) * Live.f(U + "bounce", 1f, 0f, 4f));
+		put4(b, AMBIENT_ART, this.ambientTint[0], this.ambientTint[1], this.ambientTint[2], 0.06f * (1f - 0.7f * f.rain) * Live.f(U + "bounce", 1f, 0f, 4f) * this.l2Bounce);
 		put4(b, BOUNCE, 0.62f, 0.56f, 0.44f, 0f);
-		put4(b, GRADE0, 0f, this.saturation, soft ? 0f : (ShadeSettings.look() == 1 ? 0.18f : 0.10f) * Live.f(U + "vibrance", 1f, 0f, 4f) * RussetLook.VIBRANCE,
-			ShadeSettings.clarity() * RussetLook.WATER_CLARITY);
-		put4(b, GRADE1, this.wbGain[0], this.wbGain[1], this.wbGain[2], soft ? 0f : 0.55f * Live.f(U + "purkinje", 1f, 0f, 2f));
-		put4(b, GRADE2, 0f, 0f, 0f, soft ? 0f : 0.0025f);
+		put4(b, GRADE0, 0f, this.saturation, (ShadeSettings.look() == 1 ? 0.18f : 0.10f) * Live.f(U + "vibrance", 1f, 0f, 4f), ShadeSettings.clarity());
+		put4(b, GRADE1, this.wbGain[0], this.wbGain[1], this.wbGain[2], 0.55f * Live.f(U + "purkinje", 1f, 0f, 2f));
+		put4(b, GRADE2, 0f, 0f, 0f, 0.0025f);
 		put4(b, GRADE3, 1f, 1f, 1f, this.inset);
 		put4(b, TONEMAP, this.contrast, SHOULDER, this.toneB, this.toneBeta);
 		float inverseMax = Math.min(0.80f, 0.95f / (this.toneB * SHOULDER));
 		put4(b, OUTPUT, 1f, 1f, 1f, inverseMax);
 		put4(b, BLOOM, this.bloomMix, PRESET_SPECTRUM[ShadeSettings.look()], 0.06f * (1f + f.rain),
 			Math.min(Math.max(mcopt.metal.shade.vl.VlConfig.live("mcopt.shade.water.falls", 1f), 0f), 2f));
-		float haze = (1f + 1.0f * this.rainFog) * ShadeSettings.haze() * RussetLook.HAZE;
+		float haze = (1f + 1.0f * this.rainFog) * ShadeSettings.haze();
 		put4(b, FOG_R, HAZE_SIGMA[0] * haze, HAZE_SIGMA[1] * haze, HAZE_SIGMA[2] * haze, HAZE_H);
 		put4(b, FOG_M, this.mistSigma * 1e-3f * MIST_SCALE, MIST_H * (1f + 2f * this.rainFog), SEA + MIST_BASE, MIST_ALBEDO + (0.6f - MIST_ALBEDO) * f.rain);
 		double glowBell = Math.exp(-Math.pow((this.elevation + 1.0) / 2.5, 2.0));
+		double glow = 0.6 * (1f - f.rain) * glowBell;
+		// (2026-11 godrays, C4) with the golden-hour mist (goldenMist, see update) Photon's evening glow too: up to 2 x goldenMist
+		// around a sun 1 degree below the horizon (x3 at goldenMist 1, ours x1.6), whichever is more. Adapted from Photon Shaders by
+		// Benjamin Stott ("sixthsurge"), MIT License, commit 26c2906e: include/fog/air_fog_vl.glsl (evening_glow)
+		if (this.goldenMist > 0f) {
+			double sy = Math.sin(Math.toRadians(this.elevation));
+			glow = Math.max(glow, (1f - f.rain) * this.goldenMist * 2.0 * linearStep(0.05f, 1f, (float) Math.exp(-300.0 * (sy + 0.02) * (sy + 0.02))));
+		}
 		float border = Live.f(U + "borderFog", 0.78f, 0.3f, 0.97f);
-		put4(b, FOG_MISC, SEA + HAZE_BASE, this.rainFog > 0f ? border - 0.18f * this.rainFog * (border / 0.78f) : border, this.borderRadius,
-			(float) (0.6 * (1f - f.rain) * glowBell) * Live.f(U + "eveningGlow", 1f, 0f, 3f) * RussetLook.EVENING_GLOW);
+		float borderFrac = this.rainFog > 0f ? border - 0.18f * this.rainFog * (border / 0.78f) : border;
+		leanBorderStart = this.borderRadius > 0f ? Math.max(0f, borderFrac * this.borderRadius - 1f) : 0f;
+		put4(b, FOG_MISC, SEA + HAZE_BASE, borderFrac, this.borderRadius,
+			(float) glow * Live.f(U + "eveningGlow", 1f, 0f, 3f));
 		ShadeSettings.waterTint(this.waterTint);
-		if (soft) ShadeSoft.waterTint(this.waterTint); // Russet: the Soft style's water, unless the player chose a colour
 		put4(b, VL, this.waterTint[0], this.waterTint[1], this.waterTint[2], this.waterTint[3]);
 		put4(b, EYE, Math.max(mcopt.metal.shade.vl.VlConfig.live("mcopt.shade.caveFog", 0.5f), 0f),
 			Math.min(Math.max(mcopt.metal.shade.vl.VlConfig.live("mcopt.shade.water.caveSky", 0.5f), 0f), 1f),
@@ -258,7 +319,7 @@ public final class ShadeLook {
 		put4(b, SKY_GOLD_Z, this.skyGold[3], this.skyGold[4], this.skyGold[5], this.skyRose);
 		put4(b, NIGHT, this.starBrightness, Live.f(U + "milkyWay", 1f, 0f, 4f), 0f, this.moonPhaseAngle);
 		put4(b, RENDER_SCALE, f.renderScale, (float) (Math.log(f.mipScale) / Math.log(2)), f.width, f.height);
-		float nightUp = EV_UP - (EV_UP - EV_UP_NIGHT) * (1f - smooth(-10f, -2f, this.elevation));
+		float nightUp = EV_UP - (EV_UP - EV_UP_NIGHT) * (1f - smooth(-10f, -2f, this.elevation)) * this.outdoor;
 		float speed = Live.f(U + "exposureSpeed", 1f, 0.2f, 5f);
 		float tauUp = TAU_UP, tauDown = TAU_DOWN;
 		if (f.naturalLighting > 0f) {
@@ -272,29 +333,113 @@ public final class ShadeLook {
 		boolean caveAir = !"false".equalsIgnoreCase(System.getProperty("mcopt.shade.caveAir", "true").trim());
 		boolean caveSun = caveAir && !"false".equalsIgnoreCase(System.getProperty("mcopt.shade.caveAir.sun", "true").trim());
 		float airSky = caveAir ? smooth(2f / 15f, 10f / 15f, this.eyeSky) : 1f;
+		caveAirOff = caveSun && airSky <= 0f;
 		put4(b, CLOCK2, f.skyTime, airSky, caveAir ? 1f : 0f, caveSun ? airSky : 1f);
-		b.putInt(TIER, ShadeConfig.TIER).putInt(TIER + 4, soft ? this.features & ~FEATURE_HAZE : this.features).putInt(TIER + 8, soft ? 3 : ShadeSettings.look())
-			.putInt(TIER + 12, f.debug);
+		b.putInt(TIER, ShadeConfig.TIER).putInt(TIER + 4, this.features).putInt(TIER + 8, ShadeSettings.look()).putInt(TIER + 12, f.debug);
 		putRows(b, GRADE_IN, this.gradeIn);
 		putRows(b, GRADE_OUT, this.gradeOut);
 		putRows(b, GRADE_IN_INV, this.gradeInInv);
 		putRows(b, GRADE_OUT_INV, this.gradeOutInv);
 		boolean autoExposure = ShadeConfig.AUTO_EXPOSURE && !"fixed".equals(Live.s("mcopt.shade.exposure", "auto"));
-		float lambda = autoExposure ? Math.min(PRESET_LAMBDA[ShadeSettings.look()] * Live.f(U + "autoExposure", 1f, 0f, 2f), 1f) : 0f;
-		put4(b, EXPOSURE_REF, soft ? f.exposure : this.exposureRef, soft ? 0f : lambda, METER_KEY, this.snapExposure ? 1f : 0f);
+		float lambda = autoExposure ? Math.min(PRESET_LAMBDA[ShadeSettings.look()] * Live.f(U + "autoExposure", 1f, 0f, 2f), 1f) * this.l2Lambda : 0f;
+		put4(b, EXPOSURE_REF, this.exposureRef, lambda, METER_KEY, this.snapExposure ? 1f : 0f);
+		this.snapped = this.snapExposure;
 		this.snapExposure = false;
-		put4(b, USER0, SUN_RADIUS * Live.f(U + "shadowSoftness", 1f, 0.25f, 4f), soft ? 0f : 0.12f * Live.f(U + "vignette", 1f, 0f, 4f),
-			Live.f(U + "leafLight", 1f, 0f, 3f) * RussetLook.LEAF_LIGHT, Live.f(U + "emissive", 1f, 0f, 3f));
+		put4(b, USER0, SUN_RADIUS * Live.f(U + "shadowSoftness", 1f, 0.25f, 4f), 0.12f * Live.f(U + "vignette", 1f, 0f, 4f),
+			Live.f(U + "leafLight", 1f, 0f, 3f), Live.f(U + "emissive", 1f, 0f, 3f));
 		put4(b, USER1, ShadeSettings.reflect(), ShadeSettings.ssr() ? 1f : 0f, Live.f(U + "foam", 1f, 0f, 3f), Live.f(U + "refraction", 1f, 0f, 3f));
 		put4(b, USER2, Live.f(U + "glint", 1f, 0f, 3f), Live.f("mcopt.shade.beaconBrightness", 1f, 1f, 8f),
-			Math.min(Live.f(U + "horizonBlue", 1f, 0f, 2f) * RussetLook.HORIZON_BLUE, 1f), Math.min(Live.f(U + "leafGlow", 1f, 0f, 2f) * RussetLook.LEAF_GLOW, 1f));
+			mcopt.metal.shade.water.ShadeWater.dhSwell, Live.f("mcopt.shade.water.swellRefl", 0.45f, 0f, 1f));
 		put4(b, USER3, f.naturalLighting, ShadePbr.strength("normal"), ShadePbr.strength("specular"), ShadePbr.strength("emission"));
+		put4(b, USER4, Live.b("mcopt.shade.skyHaze", true) ? Live.f("mcopt.shade.skyHazeMode", 2f, 0f, 2f) : 0f, Live.b("mcopt.shade.sun", true) ? 0f : Live.f("mcopt.shade.sunTexGain", 15f, 1f, 400f),
+			Math.round(Live.f("mcopt.shade.clouds.fogBlend", 3f, 0f, 3f)), Live.f("mcopt.shade.mistSun", 1f, 0.25f, 4f));
+		put4(b, LOOK2A, this.l2Sheen, this.l2Face, Look2.v("sheenHue", 0.75f, 0f, 1f), Look2.v("nearEnd", 80f, 0f, 512f));
+		put4(b, LOOK2B, this.l2Sky[0], this.l2Sky[1], this.l2Sky[2], Live.f("mcopt.shade.shadowMinBlur", 0.1f, 0f, 0.5f));
 		mcopt.metal.shade.weather.ShadeWeather.pack(b);
-		ShadeSoft.pack(out);
+	}
+
+	private float l2Bounce = 1f, l2Ev = 0f, l2Lambda = 1f, l2Sheen = 0f, l2Face = 0f;
+	private final float[] l2Sky = {1f, 1f, 1f}, l2Tint = new float[3];
+
+	private void look2Pre(ShadeFrame f, float rain) {
+		this.l2Bounce = 1f;
+		this.l2Ev = 0f;
+		this.l2Lambda = 1f;
+		this.l2Sheen = 0f;
+		this.l2Face = 0f;
+		this.l2Sky[0] = this.l2Sky[1] = this.l2Sky[2] = 1f;
+		Look2.blueHour = 0f;
+		Look2.SKY_GAIN[0] = Look2.SKY_GAIN[1] = Look2.SKY_GAIN[2] = 1f;
+		if (!Look2.on() || f.dimension != ShadeFrame.DIM_OVERWORLD) return;
+		float e = this.elevation, sunY = (float) Math.sin(Math.toRadians(e));
+		boolean sun = f.sky.sunLight;
+		float day = smooth(-6f, 6f, e);
+		float kt = Look2.k("sunTint");
+		if (sun && kt > 0f) {
+			Look2.sunTint(sunY, kt * (1f - rain), this.l2Tint);
+			for (int i = 0; i < 3; i++) f.sky.light[i] *= this.l2Tint[i];
+		}
+		float kw = Look2.k("noonWarm");
+		if (sun && kw > 0f) gradeLight(f.sky.light, 1f + Look2.v("noonGamma", 0.25f, 0f, 0.8f) * kw * day * (1f - rain), 1f);
+		float kd = Look2.k("shade") * day * (1f - rain);
+		if (sun && kd > 0f) for (int i = 0; i < 3; i++) f.sky.light[i] *= 1f + (Look2.v("daySun", 1.2f, 0.5f, 2f) - 1f) * kd;
+		if (kw > 0f) this.whiteBalance += Look2.v("dayWarm", 22f, -30f, 50f) * kw * day * (1f - rain) * this.outdoor;
+		float ks = Look2.k("shade") * day;
+		if (ks > 0f) {
+			float amb = 1f + (Look2.v("skyFill", 0.55f, 0.2f, 1f) - 1f) * ks;
+			float[] warm = {Look2.v("fillR", 1.05f, 0.5f, 1.5f), 1f, Look2.v("fillB", 0.84f, 0.5f, 1.5f)};
+			for (int i = 0; i < 3; i++) this.ambientTint[i] *= amb * (1f + (warm[i] - 1f) * ks);
+			this.l2Bounce = 1f + (Look2.v("bounceFill", 0.6f, 0f, 1f) - 1f) * ks;
+			this.l2Face = Look2.v("sideFace", 0.12f, 0f, 0.4f) * ks;
+		}
+		float kx = Look2.k("exposure");
+		if (kx > 0f) {
+			float w = smooth(Look2.v("eveningFrom", 30f, 5f, 60f), 3f, e) * smooth(-8f, 2f, e) * (this.rising > 0f ? Look2.v("morning", 0f, 0f, 1f) : 1f) * kx;
+			this.l2Ev = -Look2.v("evening", 0.6f, 0f, 3f) * w * (1f - 0.5f * rain);
+			this.l2Lambda = 1f - Look2.v("eveningMeter", 0.5f, 0f, 1f) * Math.min(w, 1f);
+			this.contrast *= 1f + Look2.v("contrast", 0.03f, -0.2f, 0.3f) * kx * day * this.outdoor;
+			this.l2Lambda *= 1f - (1f - Look2.v("dayMeter", 0.5f, 0f, 1f)) * day * kx;
+			this.l2Ev += Look2.v("dayEv", 0.3f, -1f, 1f) * smooth(25f, 50f, e) * kx;
+			this.l2Lambda = 1f - (1f - this.l2Lambda) * this.outdoor;
+		}
+		float kr = Look2.k("rain") * rain * this.outdoor;
+		if (kr > 0f) {
+			this.saturation *= 1f + Look2.v("rainSat", 0.45f, 0f, 1.5f) * kr;
+			this.whiteBalance -= Look2.v("rainCool", 16f, -30f, 60f) * kr;
+			this.l2Ev -= Look2.v("rainEv", 0.35f, 0f, 1.5f) * kr;
+		}
+		float ky = Look2.k("sky");
+		if (ky > 0f) {
+			float dw = smooth(8f, 25f, e) * (1f - rain) * ky;
+			float bh = (float) Math.exp(-Math.pow((e + Look2.v("blueHourAt", 3.5f, 0f, 10f)) / 2.8f, 2.0)) * (1f - rain) * ky;
+			float[] dg = {Look2.v("skyR", 0.86f, 0.3f, 1.5f), Look2.v("skyG", 0.78f, 0.3f, 1.5f), Look2.v("skyB", 0.74f, 0.3f, 1.5f)};
+			float[] bg = {Look2.v("blueR", 0.55f, 0.1f, 1.5f), Look2.v("blueG", 0.62f, 0.1f, 1.5f), Look2.v("blueB", 1.25f, 0.1f, 2f)};
+			for (int i = 0; i < 3; i++) this.l2Sky[i] = (1f + (dg[i] - 1f) * dw) * (1f + (bg[i] - 1f) * Math.min(bh, 1f));
+			this.skyRose *= 1f - Math.min(bh, 1f);
+			for (int c = 0; c < 6; c++) this.skyGold[c] = 1f + (this.skyGold[c] - 1f) * (1f - Math.min(bh, 1f));
+			for (float[] h : f.sky.horizon) for (int i = 0; i < 3; i++) h[i] *= this.l2Sky[i];
+			Look2.blueHour = Math.min(bh, 1f);
+		}
+		for (int i = 0; i < 3; i++) Look2.SKY_GAIN[i] = this.l2Sky[i];
+		// 4. foliage sheen: grass, plants and leaves glow against the sun. A Henyey-Greenstein lobe (g 0.5) of the angle between the view
+		// and the light, gated off when the sun is behind the camera; for this frame's view axis (the screen's centre: one value for every
+		// pixel, the lobe is broad), times the sun's colour, shadow and sky gate per pixel in shadeLit2. After Photon Shaders by Benjamin
+		// Stott ("sixthsurge"), MIT License, commit 26c2906e: include/lighting/diffuse_lighting.glsl sss_approx (the sheen term:
+		// 0.8 x henyey_greenstein_phase(-LoV, 0.5) x linear_step(-0.8, -0.2, -LoV)); plants x1, leaves x0.5 as its material.glsl
+		float kh = Look2.k("sheen");
+		if (sun && kh > 0f) {
+			org.joml.Matrix4f vp = f.viewProj;
+			float fx = vp.m03(), fy = vp.m13(), fz = vp.m23(), fl = (float) Math.sqrt(fx * fx + fy * fy + fz * fz);
+			float[] ld = f.sky.lightDir;
+			float mu = fl > 0f ? (fx * ld[0] + fy * ld[1] + fz * ld[2]) / fl : 0f;
+			float g = Look2.v("sheenG", 0.5f, 0f, 0.9f), x = 1f + g * g - 2f * g * mu;
+			float hg = 0.0795775f * (1f - g * g) / (float) Math.pow(Math.max(x, 1e-4f), 1.5);
+			this.l2Sheen = Look2.v("sheenGain", 0.55f, 0f, 4f) * kh * hg * linearStep(-0.8f, -0.2f, mu) * (1f - rain) * smooth(-2f, 4f, e);
+		}
 	}
 
 	public float hazeSigmaLuma(ShadeFrame f) {
-		return luma(HAZE_SIGMA[0], HAZE_SIGMA[1], HAZE_SIGMA[2]) * (1f + 1.0f * this.rainFog) * ShadeSettings.haze() * RussetLook.HAZE;
+		return luma(HAZE_SIGMA[0], HAZE_SIGMA[1], HAZE_SIGMA[2]) * (1f + 1.0f * this.rainFog) * ShadeSettings.haze();
 	}
 
 	public float mistSigmaBlock() {
@@ -385,7 +530,6 @@ public final class ShadeLook {
 	}
 
 	public float[] ldrToHdr(float r, float g, float b) {
-		if (ShadeSoft.on()) return ShadeSoft.ldrToHdr(r, g, b); // Russet: the Soft style's
 		float[] s = {r, g, b}, y = new float[3], c = new float[3], x = new float[3];
 		for (int i = 0; i < 3; i++) {
 			float v = Math.min(Math.max(s[i], 0f), 1f);
@@ -414,6 +558,10 @@ public final class ShadeLook {
 	private static float smooth(float e0, float e1, float x) {
 		float t = Math.min(Math.max((x - e0) / (e1 - e0), 0f), 1f);
 		return t * t * (3f - 2f * t);
+	}
+
+	private static float linearStep(float e0, float e1, float x) {
+		return Math.min(Math.max((x - e0) / (e1 - e0), 0f), 1f);
 	}
 
 	private static void put4(ByteBuffer b, int at, float x, float y, float z, float w) {

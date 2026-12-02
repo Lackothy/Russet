@@ -37,7 +37,7 @@ public final class ShadeTaa {
 	public static final boolean ON = Shade.INSTALLED && TaaConfig.ENABLED;
 	private static final double TELEPORT = 8;
 	private static final long GAP_NANOS = 500_000_000L;
-	private static final int PARAMS = 304;
+	private static final int PARAMS = 352;
 
 	private static @Nullable ShadeTaa instance;
 	private static boolean failed;
@@ -62,6 +62,7 @@ public final class ShadeTaa {
 	private float jitterX, jitterY;
 	private boolean jittered, swapped, reset = true;
 	private final Matrix4f viewProj = new Matrix4f(), invViewProj = new Matrix4f(), prevViewProj = new Matrix4f(), reprojection = new Matrix4f();
+	private final Matrix4f scratchMat = new Matrix4f(), scratchProj = new Matrix4f();
 	private final org.joml.Matrix4d combinedD = new org.joml.Matrix4d(), invD = new org.joml.Matrix4d();
 	private final Matrix4f combined = new Matrix4f();
 	private @Nullable Vec3 position, prevPosition;
@@ -168,7 +169,13 @@ public final class ShadeTaa {
 					System.clearProperty("mcopt.shade.drs.restart");
 					DRS.restart(TaaConfig.SCALE);
 				}
-				this.scale = DRS.update();
+				Minecraft mc = Minecraft.getInstance();
+				var screen = mc.gui.screen();
+				boolean pauseDrs = !mc.isWindowActive()
+					|| (mcopt.metal.shade.Live.b("mcopt.shade.drsPauseMenu", true)
+						&& (mc.isPaused() || (screen != null && !(screen instanceof net.minecraft.client.gui.screens.ChatScreen))));
+				DRS.setPaused(pauseDrs);
+				this.scale = pauseDrs ? DRS.scale() : DRS.update();
 			}
 		} else this.scale = FIXED_FOR_DH ? Math.min(TaaConfig.SCALE, this.allocScale) : TaaConfig.SCALE;
 		this.updateSize();
@@ -176,7 +183,7 @@ public final class ShadeTaa {
 		this.frame = this.frame % phases + 1;
 		this.jitterX = halton(this.frame, 2) - 0.5f;
 		this.jitterY = halton(this.frame, 3) - 0.5f;
-		new Matrix4f().translation(2 * this.jitterX / this.width, 2 * this.jitterY / this.height, 0).mul(projection, projection);
+		this.scratchMat.translation(2 * this.jitterX / this.width, 2 * this.jitterY / this.height, 0).mul(projection, projection);
 		this.jittered = true;
 	}
 
@@ -257,6 +264,12 @@ public final class ShadeTaa {
 		this.historyRescale = rescale > 0 && Float.isFinite(rescale) ? rescale : 1f;
 	}
 
+	public boolean still() {
+		return this.still;
+	}
+
+	private boolean still;
+
 	public boolean swapped() {
 		return this.swapped;
 	}
@@ -287,8 +300,8 @@ public final class ShadeTaa {
 
 	public void camera(Matrix4fc projection, Matrix4fc viewRotation, Vec3 position) {
 		if (!this.swapped) return;
-		Matrix4f p = new Matrix4f(projection);
-		if (this.jittered) new Matrix4f().translation(-2 * this.jitterX / this.width, -2 * this.jitterY / this.height, 0).mul(p, p);
+		Matrix4f p = this.scratchProj.set(projection);
+		if (this.jittered) this.scratchMat.translation(-2 * this.jitterX / this.width, -2 * this.jitterY / this.height, 0).mul(p, p);
 		p.mul(viewRotation, this.viewProj);
 		this.position = position;
 		if (ShadeMotion.ON) {
@@ -327,6 +340,7 @@ public final class ShadeTaa {
 			this.prevViewProj.translate((float) d.x, (float) d.y, (float) d.z, this.reprojection);
 			still = d.lengthSqr() < 1e-8 && this.reprojection.equals(this.viewProj, 1e-6f);
 		}
+		this.still = still;
 		this.viewProj.invert(this.invViewProj);
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			long p = stack.nmalloc(16, PARAMS);
@@ -334,14 +348,20 @@ public final class ShadeTaa {
 			this.reprojection.getToAddress(p + 64);
 			Matrix4f m = this.viewProj;
 			put4(p + 128, m.m03(), m.m13(), m.m23(), m.m33());
-			put4(p + 144, this.width, this.height, 0, 0);
+			put4(p + 144, this.width, this.height, TaaConfig.flickerHold(), TaaConfig.flickerHoldSensitivity());
 			put4(p + 160, this.outWidth, this.outHeight, 1f / this.outWidth, 1f / this.outHeight);
 			put4(p + 176, this.jittered ? this.jitterX : 0, this.jittered ? this.jitterY : 0, (float) this.width / this.outWidth, (float) this.height / this.outHeight);
-			put4(p + 192, TaaConfig.alphaMin(), TaaConfig.clipGamma(still), 32, cut ? 1 : 0);
-			put4(p + 208, this.historyRescale, 0f, reactive != 0 ? 0.85f : 0f, TaaConfig.DEBUG);
-			put4(p + 224, sharpen, TaaConfig.motionAlpha(), 0, 0);
+			put4(p + 192, TaaConfig.alphaMin(), TaaConfig.clipGamma(still), 32, cut ? 1f : (still ? (this.motion.count == 0 ? -1f : -2f) : 0f));
+			put4(p + 208, this.historyRescale, TaaConfig.boostFrom(), reactive != 0 ? 0.85f : 0f, TaaConfig.DEBUG);
+			put4(p + 224, sharpen, TaaConfig.motionAlpha(), TaaConfig.antiFlicker(), TaaConfig.floorCentre());
 			this.combinedD.set(this.reprojection).mul(this.invD.set(this.invViewProj));
 			this.combined.set(this.combinedD).getToAddress(p + 240);
+			float[] ln = mcopt.metal.shade.ShadeFoliage.leafNow(), lp = mcopt.metal.shade.ShadeFoliage.leafPrev();
+			boolean leaf = !cut && mcopt.metal.shade.ShadeConfig.HDR_FORMAT == 115 && mcopt.metal.shade.Live.f("mcopt.shade.taa.leafMotion", 1f, 0f, 1f) > 0.5f
+				&& this.position != null;
+			put4(p + 304, ln[0], ln[1], ln[2], ln[3]);
+			put4(p + 320, lp[0], lp[1], lp[2], lp[3]);
+			put4(p + 336, leaf ? mod1024(this.position.x) : 0f, leaf ? mod1024(this.position.y) : 0f, leaf ? mod1024(this.position.z) : 0f, leaf ? 1f : 0f);
 			TaaNative.resolve(this.enc, this.taa, color, depth, reactive, dst, p, PARAMS);
 		}
 		this.prevViewProj.set(this.viewProj);
@@ -349,6 +369,10 @@ public final class ShadeTaa {
 		this.level = level;
 		this.lastResolve = now;
 		this.reset = false;
+	}
+
+	private static float mod1024(double v) {
+		return (float) (v - 1024.0 * Math.floor(v / 1024.0));
 	}
 
 	public void endFrame() {

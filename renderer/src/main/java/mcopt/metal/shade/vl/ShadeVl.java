@@ -1,4 +1,4 @@
-// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs; not in the Soft style.
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -37,7 +37,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
 public final class ShadeVl {
-	private static final int PARAM_BYTES = 496;
+	private static final int PARAM_BYTES = 528;
 	private static final int ERR = 2048;
 	private static final float SEA = 63f;
 	private static final float HDR_HAZE = 4.6f, HDR_MIST = 4.2f;
@@ -65,12 +65,15 @@ public final class ShadeVl {
 	private static boolean airActive;
 	private static float airEndUsed;
 	private static float lastCell = -1f;
+	private static final Vector4f SCRATCH_CLIP = new Vector4f();
+	private static final BlockPos.MutableBlockPos SCRATCH_POS = new BlockPos.MutableBlockPos();
+	private static final BlockPos.MutableBlockPos SCRATCH_ABOVE = new BlockPos.MutableBlockPos();
 
 	private ShadeVl() {
 	}
 
 	public static void beforeHand() {
-		if (!VlConfig.ENABLED || failed || !mcopt.metal.shade.Shade.on() || mcopt.metal.shade.ShadeSoft.on()) return;
+		if (!VlConfig.ENABLED || failed || !mcopt.metal.shade.Shade.on()) return;
 		if (ShadePost.active()) {
 			if (!hooked) {
 				hooked = true;
@@ -152,7 +155,7 @@ public final class ShadeVl {
 		if (lastLevel != level) resetCanopy = true;
 		lastLevel = level;
 
-		float vlScale = VlConfig.live("mcopt.shade.vl.scaleLive", VlConfig.ft21() ? VlConfig.SCALE
+		float vlScale = VlConfig.scaleLive(VlConfig.ft21() ? VlConfig.SCALE
 			: Math.max(VlConfig.SCALE, Math.min(0.5f, 540f / Math.max(texHeight, 1))));
 		int vw = Math.max(1, Math.round(texWidth * vlScale)), vh = Math.max(1, Math.round(texHeight * vlScale));
 		int lw = Math.clamp(Math.round(width * vlScale), 1, vw), lh = Math.clamp(Math.round(height * vlScale), 1, vh);
@@ -183,6 +186,7 @@ public final class ShadeVl {
 			VlNative.outputs(state, OUTPUTS_OUT);
 			ShadePost.setVolumetric(MemoryUtil.memGetAddress(OUTPUTS_OUT), MemoryUtil.memGetAddress(OUTPUTS_OUT + 8), airEndUsed, (float) lw / vw,
 				(float) lh / vh, airActive ? Math.max(VlConfig.live("mcopt.shade.vl.airFloor", 0.3f), 1e-3f) : 0f);
+			if (airActive && look != null) look.markVlAir();
 		}
 		prevLiveW = lw;
 		prevLiveH = lh;
@@ -247,12 +251,13 @@ public final class ShadeVl {
 	}
 
 	private static float waterSurface(ClientLevel level, ShadeFrame f) {
-		BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos(Math.floor(f.cameraX), Math.floor(f.cameraY), Math.floor(f.cameraZ));
+		BlockPos.MutableBlockPos p = SCRATCH_POS.set(Math.floor(f.cameraX), Math.floor(f.cameraY), Math.floor(f.cameraZ));
 		for (int i = 0; i < 32; i++) {
 			FluidState fs = level.getFluidState(p);
 			boolean water = fs.getType() == Fluids.WATER || fs.getType() == Fluids.FLOWING_WATER;
 			if (!water) return i == 0 ? Float.NaN : p.getY();
-			FluidState above = level.getFluidState(p.above());
+			SCRATCH_ABOVE.set(p.getX(), p.getY() + 1, p.getZ());
+			FluidState above = level.getFluidState(SCRATCH_ABOVE);
 			boolean waterAbove = above.getType() == Fluids.WATER || above.getType() == Fluids.FLOWING_WATER;
 			if (!waterAbove) return p.getY() + fs.getHeight(level, p);
 			p.move(0, 1, 0);
@@ -267,7 +272,7 @@ public final class ShadeVl {
 		boolean sunLight = f.sky.sunLight;
 		boolean morning = f.dayTime > 0.5f;
 		float rain = f.rain;
-		float hum = humidity(level, BlockPos.containing(f.cameraX, f.cameraY, f.cameraZ), dt);
+		float hum = humidity(level, SCRATCH_POS.set(Math.floor(f.cameraX), Math.floor(f.cameraY), Math.floor(f.cameraZ)), dt);
 		float golden = sunLight ? 1f - smoothstep(0.05f, 0.55f, sunY) : 0f;
 		float day = smoothstep(-0.05f, 0.25f, sunY);
 
@@ -322,7 +327,7 @@ public final class ShadeVl {
 		float g = VlConfig.live("mcopt.shade.vl.g", VlConfig.ft21() ? (sunLight ? mix(0.5f, 0.72f, golden) : 0.6f) : (sunLight ? 0.78f : 0.7f));
 
 		float[] l = f.sky.lightDir;
-		Vector4f clip = f.viewProj.transform(new Vector4f(l[0], l[1], l[2], 0f));
+		Vector4f clip = f.viewProj.transform(SCRATCH_CLIP.set(l[0], l[1], l[2], 0f));
 		float onScreen = 0f, sx = 0f, sy = 0f;
 		if (clip.w > 1e-4f && VlConfig.SS_TAPS > 0 && !f.underwater) {
 			float nx = clip.x / clip.w, ny = clip.y / clip.w;
@@ -377,36 +382,45 @@ public final class ShadeVl {
 		put(b, VlConfig.live("mcopt.shade.vl.canopyMin", 0f), hdr ? VlConfig.live("mcopt.shade.vl.openCutSide", openCut) : openCut,
 			hdr ? VlConfig.live("mcopt.shade.vl.carveSide", carve) : carve,
 			hdr && sunLight && !air ? VlConfig.live("mcopt.shade.vl.farDist", 0f) * smoothstep(0.0f, 0.35f, golden) : 0f);
-		put(b, VlConfig.live("mcopt.shade.vl.farGain", 1f), VlConfig.live("mcopt.shade.vl.farCut", hdr ? HDR_OPEN_CUT : 0.5f), VlConfig.look("mcopt.shade.vl.soft", 0.8f, 0f),
+		put(b, VlConfig.live("mcopt.shade.vl.farGain", 1f), VlConfig.live("mcopt.shade.vl.farCut", hdr ? HDR_OPEN_CUT : 0.5f), VlConfig.look("mcopt.shade.vl.soft", 0.15f, 0f),
 			VlConfig.live("mcopt.shade.vl.radialStep", 2f));
 		put(b, VlConfig.look("mcopt.shade.vl.hpKeep", 0.2f, 1f), VlConfig.look("mcopt.shade.vl.hpGain", 1.8f, 1f),
-			VlConfig.live("mcopt.shade.vl.hpRadius", 2f), hdr && VlConfig.FOLD && !air && underTrees() ? VlConfig.look("mcopt.shade.vl.hp", 1f, 0f) : 0f);
+			VlConfig.live("mcopt.shade.vl.hpRadius", 2f), hdr && VlConfig.FOLD && !air && !f.underwater && underTrees() ? VlConfig.look("mcopt.shade.vl.hp", 1f, 0f) : 0f);
 		float vm = Math.max(Math.max(Math.abs(clip.x), Math.abs(clip.y)), Math.max(Math.abs(clip.w), 1e-6f));
 		put(b, clip.x / vm, clip.y / vm, clip.w / vm, hdr && VlConfig.FOLD && !f.underwater ? VlConfig.live("mcopt.shade.vl.radialTaps", 0f) : 0f);
 		put(b, VlConfig.look("mcopt.shade.vl.crepGeo", 0f, 1f), VlConfig.live("mcopt.shade.vl.airGridUp", 16f),
 			VlConfig.live("mcopt.shade.vl.airGateLo", 0.6f), VlConfig.live("mcopt.shade.vl.airGateHi", 0.95f));
-		put(b, air ? 1f : 0f, VlConfig.live("mcopt.shade.vl.airMin", 8f), VlConfig.live("mcopt.shade.vl.airGrowth", 0.1f),
-			VlConfig.live("mcopt.shade.vl.airSteps", VlConfig.STEPS + VlConfig.NEAR_STEPS));
-		put(b, airEnd, VlConfig.live("mcopt.shade.vl.airSkyCut", 0f), VlConfig.live("mcopt.shade.vl.airShadow", 1f), VlConfig.live("mcopt.shade.vl.airForestGain", 0.55f));
+		float airSteps = VlConfig.live("mcopt.shade.vl.airSteps", VlConfig.STEPS + VlConfig.NEAR_STEPS);
+		if (!sunLight) airSteps = Math.min(airSteps, 14f);
+		put(b, air ? 1f : 0f, VlConfig.live("mcopt.shade.vl.airMin", 8f), VlConfig.live("mcopt.shade.vl.airGrowth", 0.1f), airSteps);
+		put(b, airEnd, VlConfig.live("mcopt.shade.vl.airSkyCut", 0f), VlConfig.live("mcopt.shade.vl.airShadow", 1f), VlConfig.live("mcopt.shade.vl.airForestGain", 0.8f));
 		float cell = Math.max(VlConfig.live("mcopt.shade.vl.airCell", 2f), 0.5f);
 		long cx = (long) Math.floor(f.cameraX / cell) - 32, cy = (long) Math.floor(f.cameraY / cell) - 12, cz = (long) Math.floor(f.cameraZ / cell) - 32;
 		put(b, (float) (cx * (double) cell - f.cameraX), (float) (cy * (double) cell - f.cameraY), (float) (cz * (double) cell - f.cameraZ), cell);
 		put(b, Math.floorMod(cx, 64), Math.floorMod(cy, 32), Math.floorMod(cz, 64), Math.max(VlConfig.live("mcopt.shade.vl.airGridR", 4f), 0.5f));
-		put(b, VlConfig.live("mcopt.shade.vl.airLitLo", 0.3f), VlConfig.live("mcopt.shade.vl.airLitHi", 0.85f), VlConfig.live("mcopt.shade.vl.airNear", 24f),
+		put(b, VlConfig.live("mcopt.shade.vl.airLitLo", 0.3f), VlConfig.live("mcopt.shade.vl.airLitHi", 0.85f), VlConfig.live("mcopt.shade.vl.airNear", 6f),
 			VlConfig.live("mcopt.shade.vl.airSky", 0.05f));
 		boolean gridAll = reset || cell != lastCell || VlConfig.live("mcopt.shade.vl.airGridAll", 0f) > 0.5f;
 		lastCell = cell;
-		put(b, VlConfig.live("mcopt.shade.vl.airBase", 0f), VlConfig.live("mcopt.shade.vl.airG", 0.7f), VlConfig.live("mcopt.shade.vl.airIso", 0.05f),
-			gridAll ? -1f : (float) Math.floorMod((long) frame - cz, 4L));
+		float gridRound = gridAll ? -1f
+			: (!sunLight && (frame & 1) == 1) ? 8f
+			: (float) Math.floorMod((sunLight ? (long) frame : (long) (frame >> 1)) - cz, 8L);
+		put(b, VlConfig.live("mcopt.shade.vl.airBase", 0f), VlConfig.live("mcopt.shade.vl.airG", 0.45f), VlConfig.live("mcopt.shade.vl.airIso", 0.2f), gridRound);
 		put(b, VlConfig.live("mcopt.shade.vl.airFar0", 0f), VlConfig.live("mcopt.shade.vl.airFar1", 0f), VlConfig.live("mcopt.shade.vl.airOpen", 0.4f),
 			VlConfig.live("mcopt.shade.vl.airGridUpR", 0f));
 		put(b, VlConfig.live("mcopt.shade.vl.airCols", 1f), VlConfig.live("mcopt.shade.vl.airColTaps", 5f), VlConfig.live("mcopt.shade.vl.airColR", 0f),
 			VlConfig.live("mcopt.shade.vl.airSkyCull", 1f));
 		put(b, VlConfig.live("mcopt.shade.vl.airColLo", 1.5f), VlConfig.live("mcopt.shade.vl.airColNear", 12f), VlConfig.live("mcopt.shade.vl.airColBox", 0f),
 			VlConfig.live("mcopt.shade.vl.crepReproj", 1f));
+		float airLinear = air ? Math.max(0f, Math.min(1f, VlConfig.live("mcopt.shade.vl.airLinear", 0.5f))) : 0f;
+		float airDim = air ? Math.max(0f, Math.min(4f, VlConfig.live("mcopt.shade.vl.airDim", 0.6f))) : 0f;
+		float spatial = Math.max(0f, Math.min(1f, VlConfig.live("mcopt.shade.vl.spatial", 0.3f)));
+		float skyMist = air && sunLight ? Math.max(0f, Math.min(2f, VlConfig.live("mcopt.shade.vl.skyMist", 1.0f))) * smoothstep(0.55f, 0.1f, sunY) * userRays : 0f;
+		put(b, airLinear, skyMist, airDim, spatial);
+		put(b, Math.max(0f, Math.min(1f, VlConfig.live("mcopt.shade.vl.skyMistCloud", 0.2f))), 0f, 0f, 0f);
 		if (userRays <= 0f) return false;
 		if (userWater <= 0f) return false;
-		return strength > 1e-3f || canopyMist > 1e-6f || f.underwater || air && lightUp > 1e-3f;
+		return strength > 1e-3f || canopyMist > 1e-6f || f.underwater || air && lightUp > 1e-3f && !mcopt.metal.shade.ShadeLook.caveAirOff;
 	}
 
 	private static boolean underTrees() {

@@ -426,6 +426,10 @@ final class OwnFrag {
 		float rdStart = 0;
 		long fa = MetalBridge.bufferAddress(fog.buffer());
 		if (fa != 0) rdStart = MemoryUtil.memGetFloat(fa + fog.offset() + 24);
+		if (mcopt.metal.shade.terrain.ShadeTerrain.ON) {
+			float sb = mcopt.metal.shade.ShadeLook.leanBorderStart();
+			if (sb > 0f && sb < rdStart) rdStart = sb;
+		}
 		if (FOG_LOG && fa != 0) {
 			long b = fa + fog.offset();
 			String v = String.format("env %.2f..%.2f, render distance %.2f..%.2f, sky %.2f, clouds %.2f, colour a %.3f", MemoryUtil.memGetFloat(b + 16),
@@ -802,6 +806,7 @@ final class OwnFrag {
 	}
 
 	private void exactLog() {
+		if (!Boolean.getBoolean("mcopt.own.frag.exactLog")) return;
 		long now = System.nanoTime();
 		if (!(this.a1Req || this.a2Req) || now - this.exactLogAt < 5_000_000_000L) return;
 		this.exactLogAt = now;

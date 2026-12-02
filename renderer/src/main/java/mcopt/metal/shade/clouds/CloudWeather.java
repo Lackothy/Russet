@@ -17,8 +17,10 @@ package mcopt.metal.shade.clouds;
 
 public final class CloudWeather {
 	public float coverage = 0.45f, type = 0.5f, cirrus = 0.4f, storm, windSpeed = 4f;
+	public float alto;
 	public float windX = 1f, windZ = 0f;
 	private boolean started;
+	static final boolean VANILLA_DIRECTION = !"weather".equalsIgnoreCase(System.getProperty("mcopt.shade.clouds.windDir", "vanilla").trim());
 	private float lastUserCoverage, lastUserType = -1f;
 
 	static float[] day(long day, long seed) {
@@ -28,7 +30,8 @@ public final class CloudWeather {
 		float wind = unit(h = mix(h));
 		float cirrus = unit(h = mix(h));
 		float angle = unit(mix(h)) * 6.2831853f;
-		return new float[] {humidity, warmth, wind, cirrus, angle};
+		float alto = unit(mix(mix(h)));
+		return new float[] {humidity, warmth, wind, cirrus, angle, alto};
 	}
 
 	public void update(double days, float rain, float thunder, float dt, boolean snap, long seed) {
@@ -40,9 +43,11 @@ public final class CloudWeather {
 		float ax = (float) Math.cos(a[4]), az = (float) Math.sin(a[4]), bx = (float) Math.cos(b[4]), bz = (float) Math.sin(b[4]);
 		float dx = lerp(ax, bx, w), dz = lerp(az, bz, w), dl = (float) Math.sqrt(dx * dx + dz * dz);
 		if (dl < 1e-3f) { dx = 1f; dz = 0f; dl = 1f; }
+		if (VANILLA_DIRECTION) { dx = 1f; dz = 0f; dl = 1f; }
 		float cov = 0.22f + 0.5f * humidity - (warmth > 0.7f && humidity < 0.35f ? 0.12f : 0f);
 		float typ = clamp01(0.15f + 0.75f * humidity * warmth + 0.35f * wind - 0.1f);
 		float cirrusAmount = clamp01(cir * 1.3f - 0.25f) * (1f - 0.5f * humidity) + 0.1f;
+		float altoAmount = smoothstep(0.15f, 0.85f, lerp(a[5], b[5], w)) * (1f - 0.4f * humidity);
 		float speed = 2.5f + 7.5f * wind * wind;
 		float userCoverage = CloudConfig.userCoverage(), userType = CloudConfig.userType();
 		cov = clamp01(cov + userCoverage);
@@ -59,11 +64,13 @@ public final class CloudWeather {
 		if (CloudConfig.TYPE >= 0f) typ = clamp01(CloudConfig.TYPE);
 		speed *= CloudConfig.wind();
 		cirrusAmount *= 1f - 0.7f * rain;
+		altoAmount *= 1f - rain;
 		if (!this.started || snap) {
 			this.started = true;
 			this.coverage = cov;
 			this.type = typ;
 			this.cirrus = cirrusAmount;
+			this.alto = altoAmount;
 			this.storm = stormy;
 			this.windSpeed = speed;
 			this.windX = dx / dl;
@@ -78,6 +85,7 @@ public final class CloudWeather {
 			this.type = typ;
 		}
 		this.cirrus += (cirrusAmount - this.cirrus) * f;
+		this.alto += (altoAmount - this.alto) * f;
 		this.storm += (stormy - this.storm) * f;
 		this.windSpeed += (speed - this.windSpeed) * f;
 		float nx = this.windX + (dx / dl - this.windX) * f, nz = this.windZ + (dz / dl - this.windZ) * f;

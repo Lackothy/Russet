@@ -132,7 +132,20 @@ static float3 shadeDynamicLights(constant ShadeDynLights &D, texture3d<half> vis
 }
 
 static float3 shadeDynamicLightsVol(constant ShadeDynLights &D, texture3d<half> irr, texture3d<half> dirs, float3 p, float3 n, bool thin, half block) {
-	if (D.info.x == 0u || D.irr.w <= 0.0) return float3(0.0);
+	if (D.info.x == 0u) return float3(0.0);
+	if (D.info.w != 0u) {
+		constant ShadeDynLight &L = D.lights[0];
+		float3 v = L.pos.xyz - (p + n * 0.5);
+		float reach = L.pos.w, cut = reach - SHADE_DL_CUT;
+		float d2 = dot(v, v);
+		if (d2 >= cut * cut) return float3(0.0);
+		float d = sqrt(d2);
+		float b = saturate((reach - max(d, L.shape.x)) * (1.0 / 15.0));
+		float f = shadeDlCurve(b) * saturate(cut - d);
+		float att = block > 0.0h ? (1.0 - 0.5 * shadeDlCurve(float(block))) : 1.0;
+		return L.color.rgb * (f * D.params.y * att);
+	}
+	if (D.irr.w <= 0.0) return float3(0.0);
 	const float3 size = float3(SHADE_DL_IRR_X, SHADE_DL_IRR_Y, SHADE_DL_IRR_Z);
 	float3 q = p + n * 0.5 - D.irr.xyz;
 	float3 edge = min(q, size - q);
@@ -148,7 +161,8 @@ static float3 shadeDynamicLightsVol(constant ShadeDynLights &D, texture3d<half> 
 	float c = dot(n, dir) / max(r, 1e-3);
 	float w = thin ? 0.55 + 0.45 * abs(c) : mix(0.6, saturate((c + 0.3) * (1.0 / 1.3)), saturate(r));
 	w = mix(w, 1.0, saturate(dd.w));
-	return e * (w * D.params.y * (1.0 - 0.5 * shadeDlCurve(float(block))));
+	float att = block > 0.0h ? (1.0 - 0.5 * shadeDlCurve(float(block))) : 1.0;
+	return e * (w * D.params.y * att);
 }
 
 #ifdef SHADE_DL_KERNELS
@@ -197,8 +211,8 @@ kernel void shade_dl_irr(uint3 t0 [[thread_position_in_grid]], constant ShadeDyn
 }
 #endif
 
-static float3 shadeDynamicLightsSpec(constant ShadeDynLights &D, texture3d<half> vis, float3 p, float3 n, half block, float3 v, float shininess,
-                                     thread float3 &specOut) {
+static __attribute__((noinline)) float3 shadeDynamicLightsSpec(constant ShadeDynLights &D, texture3d<half> vis, float3 p, float3 n, half block, float3 v, float shininess,
+                                      thread float3 &specOut) {
 	uint2 m = shadeDlMask(D, p);
 	specOut = float3(0.0);
 	if ((m.x | m.y) == 0u) return float3(0.0);

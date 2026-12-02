@@ -30,6 +30,8 @@ public final class Upscaler {
 	public static void upscale(GpuTexture from, GpuTexture to) {
 		MetalEncoder encoder = encoder();
 		if (encoder == null || scaler == 0) return;
+		encoder.flushClear((MetalTexture) from);
+		encoder.dropPendingClear((MetalTexture) to);
 		Native.upscale(encoder.enc, scaler, ((MetalTexture) from).handle, ((MetalTexture) to).handle);
 	}
 

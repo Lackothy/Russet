@@ -1,3 +1,4 @@
+// Modified for Russet: follows Shade.INSTALLED and Shade.on() (the shaders can be switched while the game runs) where it read Shade.ENABLED.
 package mcopt.metal.own;
 
 import com.mojang.blaze3d.vertex.QuadInstance;
@@ -103,8 +104,26 @@ final class OwnBlockRenderer {
 		}
 	}
 
+	static final boolean CULL_LEAVES = mcopt.metal.shade.Shade.INSTALLED && !"false".equals(System.getProperty("mcopt.shade.cullLeaves"));
+
+	private static boolean isLeafOpaque(BlockState s) {
+		return s.isSolidRender() || s.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock;
+	}
+
 	private boolean shouldRenderFace(OwnRegion level, BlockState state, Direction direction, int px, int py, int pz) {
-		return Block.shouldRenderFace(state, level.stateAt(px + direction.getStepX(), py + direction.getStepY(), pz + direction.getStepZ()), direction);
+		int nx = px + direction.getStepX(), ny = py + direction.getStepY(), nz = pz + direction.getStepZ();
+		BlockState neighbor = level.stateAt(nx, ny, nz);
+		if (!Block.shouldRenderFace(state, neighbor, direction)) return false;
+		if (CULL_LEAVES && mcopt.metal.shade.Shade.on() && state.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock
+			&& neighbor.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock) {
+			Direction opp = direction.getOpposite();
+			for (Direction d : DIRECTIONS) {
+				if (d == opp) continue;
+				if (!isLeafOpaque(level.stateAt(nx + d.getStepX(), ny + d.getStepY(), nz + d.getStepZ()))) return true;
+			}
+			return false;
+		}
+		return true;
 	}
 
 	private void tesselateAmbientOcclusion(BlockQuadOutput output, float x, float y, float z, OwnRegion level, BlockState state, BlockPos pos) {

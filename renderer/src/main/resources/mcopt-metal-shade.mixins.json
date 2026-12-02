@@ -4,11 +4,11 @@
 	"plugin": "mcopt.metal.mixin.shade.ShadeMixinPlugin",
 	"compatibilityLevel": "JAVA_25",
 	"client": [
-		"ShadeBossSkyMixin",
 		"ShadeFaceShadeMixin",
 		"ShadeFogMixin",
 		"ShadeGameRendererMixin",
 		"ShadeLevelRendererMixin",
+		"ShadeLevelExtractorMixin",
 		"ShadePostMixin",
 		"ShadeTaaGameRendererMixin",
 		"ShadeTaaCameraMixin",

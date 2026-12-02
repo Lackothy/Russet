@@ -54,6 +54,11 @@ public final class VlConfig {
 	private VlConfig() {
 	}
 
+	public static float scaleLive(float fallback) {
+		float value = Live.f("mcopt.shade.vl.scaleLive", fallback);
+		return Float.isFinite(value) && value >= 0.2f && value <= 1f ? value : fallback;
+	}
+
 	public static float strength() {
 		return Math.max(0f, Live.f("mcopt.shade.vl.strength", STRENGTH));
 	}
@@ -87,45 +92,35 @@ public final class VlConfig {
 	}
 
 	public static float sunsetRays() {
-		String v = System.getProperty("mcopt.shade.vl.sunsetRays");
+		String v = Live.s("mcopt.shade.vl.sunsetRays", null);
 		if (v == null) return SUNSET_RAYS_DEFAULT;
-		v = v.trim();
 		if (v.equalsIgnoreCase("false") || v.equalsIgnoreCase("off")) return 1f;
 		if (v.equalsIgnoreCase("true") || v.equalsIgnoreCase("on")) return SUNSET_RAYS_DEFAULT;
-		return clamp(floatProperty("mcopt.shade.vl.sunsetRays", SUNSET_RAYS_DEFAULT), 0f, 4f);
+		return Live.f("mcopt.shade.vl.sunsetRays", SUNSET_RAYS_DEFAULT, 0f, 4f);
 	}
 
 	public static boolean sunsetFar() {
-		String v = System.getProperty("mcopt.shade.vl.sunsetFar");
-		return v == null ? SUNSET_FAR_DEFAULT : Boolean.parseBoolean(v.trim());
+		return Live.b("mcopt.shade.vl.sunsetFar", SUNSET_FAR_DEFAULT);
 	}
 
 	public static float sunsetFall() {
-		String v = System.getProperty("mcopt.shade.vl.sunsetFall");
-		return v == null ? SUNSET_FALL_DEFAULT : clamp(floatProperty("mcopt.shade.vl.sunsetFall", SUNSET_FALL_DEFAULT), 0f, 16f);
+		return Live.f("mcopt.shade.vl.sunsetFall", SUNSET_FALL_DEFAULT, 0f, 16f);
 	}
 
 	public static float skyRays() {
-		String v = System.getProperty("mcopt.shade.vl.skyRays");
-		return v == null ? 1f : clamp(floatProperty("mcopt.shade.vl.skyRays", 1f), 0f, 4f);
+		return Live.f("mcopt.shade.vl.skyRays", 1f, 0f, 4f);
 	}
 
 	public static boolean ft21() {
-		return "ft21".equals(System.getProperty("mcopt.shade.vl.look"));
+		return "ft21".equals(Live.s("mcopt.shade.vl.look", null));
 	}
 
 	public static float look(String key, float now, float ft21) {
-		return live(key, "ft21".equals(System.getProperty("mcopt.shade.vl.look")) ? ft21 : now);
+		return live(key, ft21() ? ft21 : now);
 	}
 
 	public static float live(String key, float def) {
-		String v = System.getProperty(key);
-		if (v == null) return def;
-		try {
-			return Float.parseFloat(v.trim());
-		} catch (NumberFormatException e) {
-			return def;
-		}
+		return Live.f(key, def);
 	}
 
 	static float floatProperty(String key, float def) {

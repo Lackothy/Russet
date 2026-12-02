@@ -92,6 +92,8 @@ public final class Shade {
 		// refresh grid follows the display the window is on (MetalSurface.PACE_FOLLOW).
 		if (System.getProperty("mcopt.metal.paceSync") == null) System.setProperty("mcopt.metal.paceSync", "true");
 		if (System.getProperty("mcopt.metal.paceFollow") == null) System.setProperty("mcopt.metal.paceFollow", "true");
+		if (System.getProperty("mcopt.metal.paceMinRatio") == null) System.setProperty("mcopt.metal.paceMinRatio", "0.55");
+		if (System.getProperty("mcopt.metal.presentFreshAcquire") == null) System.setProperty("mcopt.metal.presentFreshAcquire", "true");
 		System.out.println("[mcopt] shade: native shading on (shadows " + SHADOWS + ", " + mcopt.metal.shade.shadow.ShadowConfig.RES + " px, "
 			+ mcopt.metal.shade.shadow.ShadowConfig.DIST + " blocks"
 			+ (DEBUG != 0 ? ", debug view " + DEBUG : "") + ")");

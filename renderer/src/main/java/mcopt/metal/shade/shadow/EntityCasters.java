@@ -79,7 +79,7 @@ public final class EntityCasters {
 		if (shadow != 0 && recorded + dropped > 0) ShadowNative.entityReset(shadow);
 		recorded = dropped = 0;
 		boolean was = active;
-		active = shadow != 0 && p.nearThisFrame();
+		active = shadow != 0 && p.nearThisFrame() && !ShadowPass.lightIsMoon();
 		if (was && !active && shadow != 0) {
 			fresh = false;
 			ShadowNative.entityShift(shadow, 0f, 0f, 0f, 1);

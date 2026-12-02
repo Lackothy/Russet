@@ -1,5 +1,5 @@
 // Modified for Russet: water seen from above as the game draws it, over its floor by depth (underWater, floorLit); biome colours blended (Blend);
-// the water texture's own colour (waterTexture).
+// the looks made again after a resource reload (followModels); the water texture's own colour (waterTexture).
 package mcopt.metal.lod;
 
 import com.mojang.blaze3d.platform.NativeImage;
@@ -43,7 +43,25 @@ final class LodColors {
 	private static final Look FALLBACK = new Look(0x7F7F7F, 0x6F6F6F, TINT_NONE, TINT_NONE, 0, new float[4], new float[4], false, new int[4]);
 	private static final ConcurrentHashMap<Identifier, int[]> PROFILES = new ConcurrentHashMap<>();
 
+	/** Russet: the block models the looks were made from (followModels). */
+	private static @Nullable Object models;
+
 	private LodColors() {
+	}
+
+	static boolean followModels() {
+		Object now = Minecraft.getInstance().getModelManager().getBlockStateModelSet();
+		if (now == models) return false;
+		models = now;
+		LOOKS.clear();
+		TEXTURES.clear();
+		PROFILES.clear();
+		return true;
+	}
+
+	/** Russet: the water texture's colour from above before the biome's tint (a cell's water is it x the biome's water colour). */
+	static int waterTexture() {
+		return look(Blocks.WATER.defaultBlockState()).top;
 	}
 
 	static Look look(BlockState state) {
@@ -56,11 +74,6 @@ final class LodColors {
 		}
 		LOOKS.put(state, l);
 		return l;
-	}
-
-	/** Russet: the water texture's colour from above before the biome's tint (a cell's water is it x the biome's water colour). */
-	static int waterTexture() {
-		return look(Blocks.WATER.defaultBlockState()).top;
 	}
 
 	static int top(BlockState state, Biome b, int x, int z) {

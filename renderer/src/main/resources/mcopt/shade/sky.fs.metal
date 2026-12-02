@@ -1,4 +1,3 @@
-// Modified for Russet: the Soft look's sky (shadeSoftSkyPixel, shadeSoftSkyFog).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -20,25 +19,36 @@ struct SkyOut {
 
 static float3 shadeSkyPixel(float3 dir, texture2d<half> skyLut, sampler skyLutSmplr, constant ShadeFrame &sf, constant ShadeLook &sl, float ex,
                             constant ShadeResources &sr, float2 pixel) {
+#ifdef MCOPT_HDR
+	float4 clouds = shadeCloudDev(sl, SHADE_CLOUD_DEV_NO_SKY) ? float4(0.0, 0.0, 0.0, 1.0) : shadeCloudsScreen(dir, sl, sr.cloudScreen);
+	float3 sky = clouds.rgb;
+	if (clouds.a > 0.001) {
+		float pixelAngle = 2.0 * atan(1.0 / max(abs(sf.proj[1][1]), 1e-3)) * sf.screen.w;
+		float3 back = shadeSkyRadiance2(dir, skyLut, skyLutSmplr, sf, sl, sr.milkyWay, pixelAngle);
+		if (sl.night.z > 0.002) {
+			if (shadeDimsBit(sl, SHADE_DIMS_AURORA_TEX)) back += shadeAuroraTex(dir, sf, sr, pixel);
+#ifndef SHADE_LEAN_NOAURORA
+			else back += shadeAurora(dir, sf, sl, sr.milkyWay, pixel);
+#endif
+		}
+		sky += back * clouds.a;
+	}
+	if (sl.flash.w > 0.0) {
+		float3 fl = float3(0.78, 0.86, 1.0) * (sl.flash.w * 0.35 * (0.35 + 0.65 * pow(saturate(dot(dir, sl.flash.xyz) * 0.5 + 0.5), 3.0)));
+		sky += fl * (sl.clouds0.w > 0.5 ? 0.4 + 0.6 * (1.0 - clouds.a) : 1.0);
+	}
+#else
 	float pixelAngle = 2.0 * atan(1.0 / max(abs(sf.proj[1][1]), 1e-3)) * sf.screen.w;
-	// Russet: the Soft look's sky, sun, moon and stars (shade_soft.metal)
-	float3 sky = shadeSoft(sl) ? shadeSoftSkyPixel(dir, sf, sl) : shadeSkyRadiance2(dir, skyLut, skyLutSmplr, sf, sl, sr.milkyWay, pixelAngle);
+	float3 sky = shadeSkyRadiance2(dir, skyLut, skyLutSmplr, sf, sl, sr.milkyWay, pixelAngle);
 	if (sl.night.z > 0.002) {
 		if (shadeDimsBit(sl, SHADE_DIMS_AURORA_TEX)) sky += shadeAuroraTex(dir, sf, sr, pixel);
 #ifndef SHADE_LEAN_NOAURORA
 		else sky += shadeAurora(dir, sf, sl, sr.milkyWay, pixel);
 #endif
 	}
-	float3 fl = float3(0.0);
-	if (sl.flash.w > 0.0) fl = float3(0.78, 0.86, 1.0) * (sl.flash.w * 0.35 * (0.35 + 0.65 * pow(saturate(dot(dir, sl.flash.xyz) * 0.5 + 0.5), 3.0)));
-#ifdef MCOPT_HDR
-	float4 clouds = shadeCloudDev(sl, SHADE_CLOUD_DEV_NO_SKY) ? float4(0.0, 0.0, 0.0, 1.0) : shadeCloudsScreen(dir, sl, sr.cloudScreen);
-	sky = sky * clouds.a + clouds.rgb;
-	sky += fl * (sl.clouds0.w > 0.5 ? 0.4 + 0.6 * (1.0 - clouds.a) : 1.0);
-#else
-	sky += fl;
+	if (sl.flash.w > 0.0)
+		sky += float3(0.78, 0.86, 1.0) * (sl.flash.w * 0.35 * (0.35 + 0.65 * pow(saturate(dot(dir, sl.flash.xyz) * 0.5 + 0.5), 3.0)));
 #endif
-	if (shadeSoft(sl)) sky = shadeSoftSkyFog(sky, dir, sf, sl);
 	float vanillaSky = dir.y <= 0.0 ? 1.0 : saturate(min(16.0 / max(dir.y, 1e-3), 512.0) / max(sf.fogSky.x, 1.0));
 	return shadeFinish2(sky, vanillaSky, sf, sl, ex);
 }
@@ -49,14 +59,19 @@ fragment float4 main0(SkyOut in [[stage_in]], constant ShadeFrame& sf [[buffer(1
                       constant Fog& fog [[buffer(MCOPT_SLOT_Fog)]], constant DynamicTransforms& dt [[buffer(MCOPT_SLOT_DynamicTransforms)]])
 {
 	float ex = shadeExposure(sf, sg);
-	if (in.vanilla.x > 0.5 || sf.flags.x != SHADE_DIM_OVERWORLD) {
+	if (sf.flags.x != SHADE_DIM_OVERWORLD) {
 		float a = saturate(in.vanilla.y / max(fog.FogSkyEnd, 1e-3));
 		float b = in.vanilla.z >= fog.FogSkyEnd ? 1.0 : 0.0;
 		float fogValue = max(a, b);
-		float3 behind = sf.flags.x == SHADE_DIM_OVERWORLD ? shadeSkyPixel(normalize(in.dir), skyLut, skyLutSmplr, sf, sl, ex, sr, in.position.xy)
-			: shadeVanillaOut(fog.FogColor.rgb, sl);
-		return float4(mix(shadeVanillaOut(dt.ColorModulator.rgb, sl), behind, fogValue * (sf.flags.x == SHADE_DIM_OVERWORLD ? 1.0 : fog.FogColor.a)),
+		return float4(mix(shadeVanillaOut(dt.ColorModulator.rgb, sl), shadeVanillaOut(fog.FogColor.rgb, sl), fogValue * fog.FogColor.a),
 			dt.ColorModulator.a);
 	}
-	return float4(shadeSkyPixel(normalize(in.dir), skyLut, skyLutSmplr, sf, sl, ex, sr, in.position.xy), 1.0);
+	float3 sky = shadeSkyPixel(normalize(in.dir), skyLut, skyLutSmplr, sf, sl, ex, sr, in.position.xy);
+	if (in.vanilla.x > 0.5) {
+		float a = saturate(in.vanilla.y / max(fog.FogSkyEnd, 1e-3));
+		float b = in.vanilla.z >= fog.FogSkyEnd ? 1.0 : 0.0;
+		float fogValue = max(a, b);
+		return float4(mix(shadeVanillaOut(dt.ColorModulator.rgb, sl), sky, fogValue), dt.ColorModulator.a);
+	}
+	return float4(sky, 1.0);
 }

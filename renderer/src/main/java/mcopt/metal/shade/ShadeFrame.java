@@ -1,5 +1,3 @@
-// Modified for Russet: the distance haze is Russet's look's (RussetLook.DISTANCE_HAZE); the Soft style's flag, torches and the
-// Brightness option (ShadeSoft), and its display transform in output.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -46,6 +44,7 @@ public final class ShadeFrame {
 	public final Matrix4f[] shadowViewProj = {new Matrix4f(), new Matrix4f()};
 	public double cameraX, cameraY, cameraZ;
 	public final Vector3f sunDir = new Vector3f(0, 1, 0), moonDir = new Vector3f(0, -1, 0);
+	private final Vector3f scratchSunView = new Vector3f();
 	public float moonPhase = 1f;
 	public final ShadeSky.Result sky = new ShadeSky.Result();
 	public float sunIntensity, moonIntensity, mie = 1f;
@@ -54,7 +53,7 @@ public final class ShadeFrame {
 
 	float[] torchLight() {
 		float k = Live.f(ShadeLook.U + "torch", 1f, 0f, 3f), kelvin = Live.f(ShadeLook.U + "torchKelvin", 0f, 0f, 6500f);
-		float[] base = this.soft ? ShadeSoft.TORCH : this.blockLight; // Russet: the Soft style's torches are Mellow's
+		float[] base = this.blockLight;
 		if (kelvin >= 1000f) {
 			float[] bb = ShadeLook.blackbody(kelvin);
 			float lb = ShadeSky.luma(base[0], base[1], base[2]), lc = Math.max(ShadeSky.luma(bb[0], bb[1], bb[2]), 1e-4f);
@@ -65,13 +64,12 @@ public final class ShadeFrame {
 		return this.torch;
 	}
 	public float minAmbient = 0.004f;
-	public float brightness, worldTime = 6000f;
-	public boolean soft;
 	public float naturalLighting;
 	public final float[] fogColor = new float[4];
 	public float fogEnvStart, fogEnvEnd = 1e6f, fogRenderStart, fogRenderEnd = 1e6f, fogSkyEnd = 1e6f, fogCloudEnd = 1e6f, hazeDensity = 0.0008f, hazeStrength = 0.45f;
 	public final float[] skyColor = {0.5f, 0.7f, 1f};
 	public float rain, thunder, nightVision, starBrightness;
+	public float sunsetAway = 1f;
 	public float cascadeSplit0 = 32, cascadeSplit1 = 128, cascadeTexel0 = 1f / 32f, cascadeTexel1 = 1f / 8f;
 	public int shadowResolution = 2048;
 	public float shadowDepthBias = 0.00015f, shadowNormalOffset = 1.5f;
@@ -90,6 +88,7 @@ public final class ShadeFrame {
 	public int eyeSkyLight = 15;
 
 	public void updateAtmosphere(float dtSeconds, boolean snap) {
+		ShadeSky.sunsetAway = this.sunsetAway = Live.f(ShadeLook.U + "sunsetAway", 1f, 0f, 1f);
 		ShadeSky.Sky s = new ShadeSky.Sky(this.sunDir.x, this.sunDir.y, this.sunDir.z, this.moonDir.x, this.moonDir.y, this.moonDir.z, this.moonPhase,
 			this.rain, this.thunder);
 		ShadeSky.compute(s, this.sky);
@@ -97,7 +96,7 @@ public final class ShadeFrame {
 		this.moonIntensity = s.moonIntensity();
 		this.mie = s.mie();
 		float rainFog = this.rain * Live.f(ShadeLook.U + "rainFog", 1f, 0f, 3f);
-		this.hazeDensity = 0.0008f * RussetLook.DISTANCE_HAZE * Live.f(ShadeLook.U + "distanceHaze", 1f, 0f, 4f) * (1f + 8f * rainFog);
+		this.hazeDensity = 0.0008f * Live.f(ShadeLook.U + "distanceHaze", 1f, 0f, 4f) * (1f + 8f * rainFog);
 		this.hazeStrength = Math.min(0.5f + 0.4f * rainFog, 1f);
 		this.naturalLighting = ShadeLighting.strength(this);
 		float eye = this.eyeSkyLight / 15f;
@@ -110,8 +109,9 @@ public final class ShadeFrame {
 		}
 		float target = ShadeSky.KEY / (float) Math.pow(Math.max(scene, 1e-4f), ShadeSky.ADAPTATION);
 		target *= 1f + 1.5f * this.nightVision;
-		target *= 1f - 0.3f * this.rain;
-		target *= s.exposureBias();
+		float underSky = Live.b("mcopt.shade.caveGrade", true) ? eyeCurve : 1f;
+		target *= 1f - 0.3f * this.rain * underSky;
+		target *= 1f + (s.exposureBias() - 1f) * underSky;
 		target = Math.min(Math.max(target, ShadeSky.EXPOSURE_MIN), ShadeSky.EXPOSURE_MAX * (1f + this.nightVision));
 		if (snap || !(this.exposure > 0f)) {
 			this.exposure = target;
@@ -128,10 +128,6 @@ public final class ShadeFrame {
 	}
 
 	public static void output(float[] radiance, float exposure, float[] out) {
-		if (ShadeSoft.on()) { // Russet: the Soft style's own
-			ShadeSoft.output(radiance, exposure, out);
-			return;
-		}
 		float r = Math.max(radiance[0], 0f) * exposure, g = Math.max(radiance[1], 0f) * exposure, b = Math.max(radiance[2], 0f) * exposure;
 		float m = Math.max(Math.max(r, g), Math.max(b, 1e-6f));
 		float tm = curve(m);
@@ -163,7 +159,7 @@ public final class ShadeFrame {
 		put4(b, CAMERA_BLOCK, (float) bx, (float) by, (float) bz, this.mipScale);
 		put4(b, CAMERA_FRACT, (float) (this.cameraX - bx), (float) (this.cameraY - by), (float) (this.cameraZ - bz), (float) (this.cameraY - 63));
 		put4(b, SUN_DIR_WORLD, this.sunDir.x, this.sunDir.y, this.sunDir.z, this.sunDir.y);
-		Vector3f sv = this.view.transformDirection(new Vector3f(this.sunDir));
+		Vector3f sv = this.view.transformDirection(this.scratchSunView.set(this.sunDir));
 		put4(b, SUN_DIR_VIEW, sv.x, sv.y, sv.z, 0);
 		put4(b, MOON_DIR_WORLD, this.moonDir.x, this.moonDir.y, this.moonDir.z, this.moonPhase);
 		float[] l = this.sky.lightDir;
@@ -177,7 +173,7 @@ public final class ShadeFrame {
 		put4(b, FOG_RANGE, this.fogEnvStart, this.fogEnvEnd, this.fogRenderStart, this.fogRenderEnd);
 		put4(b, FOG_SKY, this.fogSkyEnd, this.fogCloudEnd, this.hazeDensity, this.hazeStrength);
 		put4(b, SKY_COLOR, this.skyColor[0], this.skyColor[1], this.skyColor[2], 1 - this.rain);
-		put3(b, ZENITH_COLOR, this.sky.zenith, 0);
+		put3(b, ZENITH_COLOR, this.sky.zenith, this.sunsetAway);
 		for (int i = 0; i < 8; i++) put3(b, HORIZON + 16 * i, this.sky.horizon[i], 0);
 		put4(b, CASCADE_SPLITS, this.cascadeSplit0, this.cascadeSplit1, this.cascadeTexel0, this.cascadeTexel1);
 		put4(b, SHADOW_PARAMS, 1f / this.shadowResolution, this.shadowResolution, this.shadowDepthBias, this.shadowNormalOffset);
@@ -189,7 +185,7 @@ public final class ShadeFrame {
 		put3(b, AMBIENT_TOWARD, this.sky.ambientToward, 0);
 		put3(b, AMBIENT_AWAY, this.sky.ambientAway, 0);
 		b.putInt(FLAGS, this.dimension).putInt(FLAGS + 4, this.fogType).putInt(FLAGS + 8, this.shadowsEnabled ? 1 : 0).putInt(FLAGS + 12, this.debug);
-		b.putInt(FLAGS2, this.frameIndex).putInt(FLAGS2 + 4, this.underwater ? 1 : 0).putInt(FLAGS2 + 8, this.cascades | (this.soft ? 0x10000 : 0)).putInt(FLAGS2 + 12, this.eyeSkyLight);
+		b.putInt(FLAGS2, this.frameIndex).putInt(FLAGS2 + 4, this.underwater ? 1 : 0).putInt(FLAGS2 + 8, this.cascades).putInt(FLAGS2 + 12, this.eyeSkyLight);
 		put4(b, SUN_PATH, (float) Math.sin(Math.toRadians(ShadeSky.SUN_TILT)), (float) Math.cos(Math.toRadians(ShadeSky.SUN_TILT)), devBits(), this.waterTime);
 		mcopt.metal.shade.weather.ShadeWeather.packLine(b, WX_LINE);
 	}
@@ -201,7 +197,7 @@ public final class ShadeFrame {
 		put4(b, CASCADE_SPLITS, this.cascadeSplit0, this.cascadeSplit1, this.cascadeTexel0, this.cascadeTexel1);
 		put4(b, SHADOW_PARAMS, 1f / this.shadowResolution, this.shadowResolution, this.shadowDepthBias, this.shadowNormalOffset);
 		b.putInt(FLAGS + 8, this.shadowsEnabled ? 1 : 0);
-		b.putInt(FLAGS2 + 8, this.cascades | (this.soft ? 0x10000 : 0));
+		b.putInt(FLAGS2 + 8, this.cascades);
 	}
 
 	public void setShadow(boolean enabled, int cascades, Matrix4fc cascade0, Matrix4fc cascade1, float split0, float split1, int resolution,

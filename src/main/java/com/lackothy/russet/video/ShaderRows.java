@@ -1,7 +1,6 @@
 package com.lackothy.russet.video;
 
 import mcopt.metal.shade.Shade;
-import mcopt.metal.shade.ShadeConfig;
 import mcopt.metal.shade.ShadeLang;
 import mcopt.metal.shade.ShadeLive;
 import mcopt.metal.shade.ShadeOption;
@@ -30,9 +29,6 @@ public final class ShaderRows {
     static List<Pages.Section> sections(Predicate<Values> on) {
         List<Pages.Section> sections = new ArrayList<>();
         for (ShadeOptions.Page page : ShadeOptions.PAGES) {
-            if (!shown(page)) {
-                continue;
-            }
             String title = page.title();
             List<Row> rows = new ArrayList<>();
             for (Object item : page.items()) {
@@ -53,16 +49,8 @@ public final class ShaderRows {
         return sections;
     }
 
-    private static boolean shown(ShadeOptions.Page page) {
-        return switch (page.en()) {
-            case "God rays" -> false;
-            case "Nether and End" -> !ShadeConfig.SOFT_DIMS;
-            default -> true;
-        };
-    }
-
-    static Row preset(Predicate<Values> on) {
-        return row(ShadeOptions.PRESET, on);
+    static List<Row> main(Predicate<Values> on) {
+        return List.of(row(ShadeOptions.PRESET, on), row(ShadeOptions.STYLE, on), row(ShadeOptions.ATMOSPHERE, on));
     }
 
     static void switchTo(boolean on) {

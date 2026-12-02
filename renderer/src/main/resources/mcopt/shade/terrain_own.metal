@@ -1,6 +1,4 @@
-// Modified for Russet: the view direction for the Soft look's light through leaves (shadeLit2); the Soft look lights and fogs the
-// Nether and the End itself (shadeLitSoft, shadeSoftFog), the End with its light's shadow map; the water has the player's
-// settings without HDR too (wi.user).
+// Modified for Russet: the water has the player's settings without HDR too (wi.user).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -64,6 +62,9 @@ struct ShadeOwnIn {
 	float chunkVisibility [[function_constant(SO_RICH)]];
 	float3 shadePos [[function_constant(SO_VARY)]];
 	half2 shadeLight [[function_constant(SO_VARY)]];
+#ifdef SHADE_COLOR_LIGHT
+	half3 shadeColor [[function_constant(SO_VARY)]];
+#endif
 };
 
 struct SoGlobals {
@@ -100,13 +101,13 @@ static float4 soSampleRgss(texture2d<float> source, sampler s, float2 uv, float2
 	float4 color = float4(0.0);
 	if (blend < 1.0) color = soSampleNearestG(source, s, uv, pixelSize, du, dv, texelScreenSize);
 	if (blend > 0.0) {
-		float minDerivative = min(length(du), length(dv)), maxDerivative = max(length(du), length(dv));
-		float mipExact = max(0.0, log2(sqrt(minDerivative * maxDerivative) / minPixelSize));
+		float mipExact = max(0.0, 0.25 * log2(max(dot(du, du), 1e-10) * max(dot(dv, dv), 1e-10)) - log2(minPixelSize));
 		float mipLow = floor(mipExact);
 		const float2 offsets[4] = {float2(0.125, 0.375), float2(-0.125, -0.375), float2(0.375, -0.125), float2(-0.375, 0.125)};
 #ifdef SHADE_RGSS_ONE
+		float mipNearest = floor(mipExact + 0.5);
 		float4 rgss = float4(0.0);
-		for (int i = 0; i < 4; ++i) rgss += source.sample(s, uv + offsets[i] * pixelSize, level(floor(mipExact + 0.5)));
+		for (int i = 0; i < 4; ++i) rgss += source.sample(s, uv + offsets[i] * pixelSize, level(mipNearest));
 		rgss *= 0.25;
 #else
 		float4 low = float4(0.0), high = float4(0.0);
@@ -136,240 +137,42 @@ static inline float soPbrGgx(float3 n, float3 v, float3 l, float alpha) {
 	return 3.14159265 * D * (0.5 / max(gv + gl, 1e-5)) * nl;
 }
 
-fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [[buffer(28)]], constant SoTerrain &t [[buffer(29)]],
-	constant SoFog &fog [[buffer(30)]], texture2d<float> atlas [[texture(26)]], sampler atlasSampler [[sampler(14)]],
-	texture2d<float> lightmap [[texture(27)]], sampler lightSampler [[sampler(15)]],
-	constant ShadeFrame &sf [[buffer(16)]], constant ShadeLook &sl [[buffer(17)]], constant ShadeGpu &sg [[buffer(18)]],
-	depth2d_array<float> shadowMap [[texture(16)]], sampler shadowCompare [[sampler(12)]],
-	texture2d<half> skyLut [[texture(17)]], sampler skyLutSmplr [[sampler(13)]]
-#ifdef SHADE_DYNLIGHT
-	, constant ShadeDynLights &dl [[buffer(24)]], texture3d<half> dlVis [[texture(23)]], texture3d<half> dlIrr [[texture(24)]]
-	, texture3d<half> dlDir [[texture(25)]]
+#if defined(SHADE_OWN_TRANSLUCENT) && defined(SHADE_WATER) && (defined(SHADE_WP_COLD) || defined(SHADE_OWN_COLD_OTHER))
+#define SO_OTHER_ATTR __attribute__((noinline))
+#else
+#define SO_OTHER_ATTR __attribute__((always_inline))
 #endif
-#ifdef SHADE_WATER
-	, texture2d<half> sceneCopy [[texture(18)]], depth2d<float> depthCopy [[texture(19)]], constant ShadeWaterParams &wp [[buffer(23)]]
-	, texture2d<half> waterWaves [[texture(20)]], texture2d<float> waterCoarse [[texture(21)]], texture2d<half> waterDetail [[texture(22)]]
+static SO_OTHER_ATTR float3 shadeOwnOther(thread float &alpha, bool water, float3 p, half3 n, half3 materialN, float4 materialS, float materialAo, bool pbr,
+	float4 texel, half3 albedo, half3 tint, half skyLight, half blockLight, half shadow, bool thin, bool foliage, bool dimsIn, bool netherLitIn,
+	float3 dpx, float3 dpy, float2 uv, int debug, float ex, float2 fragXY, half3 shadeColor, texture2d<float> atlas, sampler atlasSampler,
+	constant ShadeFrame &sf, constant ShadeLook &sl, constant ShadeGpu &sg, texture2d<half> skyLut, sampler skyLutSmplr
+#ifdef SHADE_DYNLIGHT
+	, constant ShadeDynLights &dl, texture3d<half> dlIrr, texture3d<half> dlDir
 #endif
 #ifdef MCOPT_HDR
-	, constant ShadeResources &sr [[buffer(19)]]
+	, constant ShadeResources &sr
+#endif
+#if defined(SHADE_UW_CAUSTICS) && !defined(SHADE_OWN_TRANSLUCENT)
+	, constant ShadeWaterHead &wph
+#endif
+#ifdef SHADE_WATER
+	, texture2d<half> sceneCopy, depth2d<float> depthCopy, constant ShadeWaterParams &wp, texture2d<float> waterCoarse
 #endif
 	) {
-	float2 uv = in.texCoord0;
-	float2 pixelSize = 1.0 / float2(t.TextureSize);
-	float2 du = dfdx(uv);
-	float2 pbrDu = du;
-	float2 dv = dfdy(uv);
-	float2 pbrDv = dv;
-	float3 p = in.shadePos;
-	half blockLight = in.shadeLight.x, skyLight = in.shadeLight.y;
-	half fade = SO_RICH ? half(in.chunkVisibility) : half(1.0);
-	float4 vertexColor = SO_HALF ? float4(in.vertexColorH) : in.vertexColor;
-	float3 dpx = dfdx(p), dpy = dfdy(p);
-	float3 nf = cross(dpx, dpy);
-#ifdef SHADE_WATER
-	float waterFootprint = max(length(dpx), length(dpy));
-	float2 waterFlow = shadeWaterFlowDir(dpx, dpy, du, dv);
-#endif
-	float mipScale = sf.cameraBlock.w > 0.0 ? sf.cameraBlock.w : 1.0;
-	du *= mipScale;
-	dv *= mipScale;
-#if defined(SHADE_WATER) && defined(SHADE_LEAN_ABOVE)
-	int waterSprite = int(shadeQuadMax(float(shadeWaterSprite(uv, wp))));
-	bool waterFull = waterSprite > 0 && wp.state.x > 0.5 && !shadeDev(sf, SHADE_DEV_NO_WATER);
-	bool skipTex = waterFull;
-#else
-	const bool skipTex = false;
-#endif
-	float4 texel = float4(1.0);
-	if (!skipTex) {
-		if (g.UseRgss == 1) {
-			texel = soSampleRgss(atlas, atlasSampler, uv, pixelSize, du, dv);
-		} else {
-			texel = soSampleNearestG(atlas, atlasSampler, uv, pixelSize, du, dv, sqrt(du * du + dv * dv));
-		}
-	}
-	float4 color = texel * vertexColor;
-#ifdef SHADE_OWN_NONCE
-	if (in.fragCoord.x < -float(SHADE_OWN_NONCE)) discard_fragment();
-#endif
-	if (SO_CUTOUT && color.a < SO_CUTOUT_LIMIT) discard_fragment();
-#ifdef SHADE_OWN_TRANSLUCENT
-	if (sf.flags.w == 33) return float4(0.02, 0.05, 0.1, 1.0);
-#endif
-	float2 envFog = float2(fog.FogEnvironmentalStart, fog.FogEnvironmentalEnd), renderFog = float2(fog.FogRenderDistanceStart, fog.FogRenderDistanceEnd);
-	float4 fogColor = float4(fog.FogColor);
-#define SHADE_FOG_VALUE (max(shadeVanillaFog(p, envFog, renderFog), 1.0 - float(fade)))
-	nf *= rsqrt(max(dot(nf, nf), 1e-30));
-	if (dot(nf, p) > 0.0) nf = -nf;
-	half3 n = half3(nf);
-	half3 a = abs(n);
-	half amax = max(max(a.x, a.y), a.z);
-	bool thin = amax < 0.9h;
-	if (!thin) n = half3(a.x == amax ? sign(n.x) : 0.0h, a.x != amax && a.y == amax ? sign(n.y) : 0.0h, a.x != amax && a.y != amax ? sign(n.z) : 0.0h);
 #ifdef SHADE_LEAN_OW
-	const bool dims = false;
+	const bool dims = false, netherLit = false;
 #elif defined(SHADE_LEAN_NETHER)
-	const bool dims = true;
+	const bool dims = dimsIn, netherLit = true;
 #else
-	bool dims = sf.flags.x != SHADE_DIM_OVERWORLD && !shadeSoft(sl);
+	bool dims = dimsIn, netherLit = netherLitIn;
 #endif
-	if (dims && !shadeDimsLit(sf)) {
-		float2 lightUv = clamp(float2(in.shadeLight) * (240.0 / 256.0) + 0.5 / 16.0, float2(0.5 / 16.0), float2(15.5 / 16.0));
-		color.rgb *= lightmap.sample(lightSampler, lightUv, level(0.0)).rgb * float(shadeVanillaFace(n, sf.flags.x));
-#ifdef SHADE_DYNLIGHT
-		{
-			float3 dyn = shadeDynamicLightsVol(dl, dlIrr, dlDir, p, float3(n), thin, half(0.0));
-			if (dyn.x + dyn.y + dyn.z > 1e-4) {
-				float b = float(blockLight), have = max(b / (4.0 - 3.0 * b), 0.12);
-				float3 want = sqrt(dyn) * float3(1.0, 0.86, 0.72);
-				color.rgb *= min(max(want / have, 1.0), 12.0);
-			}
-		}
-#endif
-		float fogValue = SHADE_FOG_VALUE;
-		return float4(shadeVanillaOut(mix(color.rgb, fogColor.rgb, float3(fogValue * fogColor.a)), sl), color.a);
-	}
-	if (shadeDev(sf, SHADE_DEV_FLAT_LIGHT)) return float4(shadeVanillaOut(color.rgb, sl), color.a);
-	float ex = shadeExposure(sf, sg);
-	half3 albedo = shadeToLinear(half3(texel.rgb) * half3(vertexColor.rgb));
-	int debug = sf.flags.w;
-	if (debug == 3) albedo = half3(0.45h);
-	bool foliage = SO_CUTOUT_PASS && !thin;
-#if defined(SHADE_WATER) && !defined(SHADE_LEAN_ABOVE)
-	int waterSprite = int(shadeQuadMax(float(shadeWaterSprite(uv, wp))));
-	bool waterFull = waterSprite > 0 && wp.state.x > 0.5 && !shadeDev(sf, SHADE_DEV_NO_WATER);
-#elif !defined(SHADE_WATER)
-	bool waterFull = false;
-#endif
-#ifdef SHADE_LEAN_OW
-	const bool endLit = false, netherLit = false;
-#elif defined(SHADE_LEAN_NETHER)
-	const bool endLit = false, netherLit = true;
-#else
-	bool endLit = sf.flags.x == SHADE_DIM_END, netherLit = sf.flags.x == SHADE_DIM_NETHER;
-#endif
-	half shadowSky = endLit ? half(1.0) : skyLight;
-	half shadow = (skyLight <= 0.3h && !endLit) || netherLit ? half(1.0)
-		: waterFull ? (n.y > 0.5h && sl.waterShadow.x > 0.0 ? shadeShadowSoft(shadowMap, shadowCompare, sf, p, n, sl.waterShadow.x, in.fragCoord.xy, sl.waterShadow.z)
-		                                                    : shadeShadow(shadowMap, shadowCompare, sf, p, n, false))
-		: shadeShadow2(shadowMap, shadowCompare, sf, sl, p, n, thin || foliage, foliage, in.fragCoord.xy, shadowSky);
-#ifdef MCOPT_HDR
-	if (!dims && skyLight > 0.3h && shadow > 0.0h) shadow *= half(shadeCloudShadow(p, sl, sr.cloudShadow));
-#endif
-	float alpha = color.a;
-#ifdef SHADE_OWN_TRANSLUCENT
-	half3 tint = half3(vertexColor.rgb);
-	bool water = n.y > 0.5h && max3(tint.r, tint.g, tint.b) - min3(tint.r, tint.g, tint.b) > 0.08h && !SHADE_CAMERA_UNDERWATER(sf)
-		&& !shadeDev(sf, SHADE_DEV_NO_WATER);
-#ifdef SHADE_WATER
-	if (waterSprite == 0) water = false;
-#endif
-#else
-	bool water = false;
-#endif
-	half3 materialN = n;
-	float4 materialS = float4(0.0);
-	float materialAo = 1.0;
-#if defined(MCOPT_HDR) && defined(SHADE_PBR)
-	bool pbr = any(abs(sl.user3.yzw) > 0.0) && !waterFull && !water;
-	if (pbr) {
-		if (abs(sl.user3.y) > 0.0) {
-			float4 nm = g.UseRgss == 1 ? soSampleRgss(sr.pbrNormal, atlasSampler, uv, pixelSize, du, dv)
-			    : soSampleNearestG(sr.pbrNormal, atlasSampler, uv, pixelSize, du, dv, sqrt(du*du+dv*dv));
-			float2 xy = nm.rg * 2.0 - 1.0;
-			if (all(abs(nm.rg - 128.0/255.0) < 0.001)) xy = float2(0.0);
-			if (sl.user3.y < 0.0) xy.y = -xy.y;
-			xy *= abs(sl.user3.y);
-			float3 nn = normalize(float3(xy, sqrt(max(1.0-dot(xy,xy), 0.001))));
-			float det = pbrDu.x*pbrDv.y - pbrDu.y*pbrDv.x;
-			float3 T = (dpx*pbrDv.y - dpy*pbrDu.y) * sign(det);
-			float3 B = (dpy*pbrDu.x - dpx*pbrDv.x) * sign(det);
-			T -= float3(n)*dot(T,float3(n)); B -= float3(n)*dot(B,float3(n));
-			if (dot(T,T)>1e-20 && dot(B,B)>1e-20)
-				materialN = half3(normalize(normalize(T)*nn.x + normalize(B)*nn.y + float3(n)*nn.z));
-			materialAo = mix(1.0, nm.b, min(abs(sl.user3.y),1.0));
-		}
-		if (sl.user3.z > 0.0 || sl.user3.w > 0.0)
-			materialS = g.UseRgss == 1 ? soSampleRgss(sr.pbrSpecular, atlasSampler, uv, pixelSize, du, dv)
-			    : soSampleNearestG(sr.pbrSpecular, atlasSampler, uv, pixelSize, du, dv, sqrt(du*du+dv*dv));
-	}
-#endif
-	float3 radiance;
-#ifdef SHADE_WATER
-	if (waterFull && debug == 30) {
-		radiance = float3(0.02, 0.05, 0.1);
-		alpha = 1.0;
-	} else if (waterFull) {
-		half3 up = half3(0.0h, 1.0h, 0.0h);
-		ShadeWaterIn wi;
-		wi.p = p;
-		wi.nFace = float3(n);
-		wi.footprint = waterFootprint;
-		wi.flowDir = waterSprite == 2 && n.y > 0.5h ? waterFlow : float2(0.0);
-		wi.pixel = in.fragCoord.xy;
-		wi.depth = in.fragCoord.z;
-		wi.tint = tint;
-		wi.sky = skyLight;
-		wi.shadow = shadow;
-		{
-			float b = float(blockLight), s = saturate(float(skyLight) * 2.0), c = 1.0 - s * s;
-			wi.cave = half4(half(smoothstep(0.3, 0.8, b) * sl.waterShadow.w), half(c * sl.eye.z), half(saturate(c * sl.eye.y)), half(sl.bloom.w));
-		}
-		wi.dxz = float4(dpx.xz, dpy.xz);
-		wi.detail = float4(0.0);
-#ifdef SHADE_WATER_DETAIL
-		if (!SHADE_WDEV_IS(sf, SHADE_WDEV_NO_DETAIL) && (n.y > 0.5h || (n.y < -0.5h && SHADE_CAMERA_UNDERWATER(sf))) && wp.state.w > 0.5) wi.detail = shadeWaterDetailIn(wi, sf, waterDetail);
-#endif
-#if defined(SHADE_WAVE_BAKE) && !defined(SHADE_LEAN_NOFALLS)
-		if (shadeWaterIsFall(float(n.y), sl.bloom.w, wp)) wi.nFace = shadeWaterFallNormal(wi, sf, waterWaves);
-#endif
-		wi.lit = shadeLit2(half3(1.0h), up, skyLight, blockLight, shadow, false, false, sf, sl);
-#ifdef SHADE_DYNLIGHT
-		float3 dlSpec = float3(0.0);
-		if (n.y > 0.5h) {
-			float3 V = -normalize(p - shadeEye(sf.invViewProj));
-			float3 dlN = normalize(float3(0.0, 1.0, 0.0) + float3(wi.detail.x, 0.0, wi.detail.y) * 0.35);
-			wi.lit += sf.ambientBlock.xyz * shadeDynamicLightsSpec(dl, dlVis, p, dlN, blockLight, V, 160.0, dlSpec);
-			float fres = 0.02 + 0.98 * pow(1.0 - saturate(dot(dlN, V)), 5.0);
-			dlSpec *= sf.ambientBlock.xyz * (0.25 + 3.0 * fres);
-		} else {
-			wi.lit += sf.ambientBlock.xyz * shadeDynamicLightsVol(dl, dlIrr, dlDir, p, float3(n), false, blockLight);
-		}
-#endif
-		wi.exposure = ex;
-		wi.user = &sl;
-#ifdef MCOPT_HDR
-#ifdef SHADE_SSR_PREV
-		wi.prevExposure = sl.ssr.x > 0.5 ? sg.exposure.z : 0.0;
-		wi.look = &sl;
-#else
-		wi.prevExposure = 0.0;
-		wi.look = nullptr;
-#endif
-		wi.res = &sr;
-		wi.fog = SHADE_CAMERA_UNDERWATER(sf) ? shadeLdrToHdr(sf.fogColor.rgb, sl) / max(ex, 1e-6) : float3(0.0);
-		texture2d<half> prevScene = sr.prevScene;
-#else
-		wi.prevExposure = 0.0;
-		wi.look = nullptr;
-		wi.res = nullptr;
-		wi.fog = SHADE_CAMERA_UNDERWATER(sf) ? shadeWaterDisplayRadiance(half3(sf.fogColor.rgb), ex) : float3(0.0);
-		texture2d<half> prevScene = sceneCopy;
-#endif
-		radiance = debug == 31 ? wi.lit * 0.1 : shadeWaterSurface(wi, sf, wp, skyLut, skyLutSmplr, sceneCopy, depthCopy, prevScene, waterWaves, waterCoarse);
-#if defined(SHADE_WAVE_BAKE) && !defined(SHADE_LEAN_NOFALLS)
-		if (shadeWaterIsFall(float(n.y), sl.bloom.w, wp)) radiance = mix(radiance, wi.lit * 0.55, shadeWaterFallFoam(p, float3(n), waterFootprint, sl.bloom.w, sf));
-#endif
-#ifdef SHADE_DYNLIGHT
-		radiance += dlSpec;
-#endif
-		alpha = 1.0;
-		if (debug == 7) radiance = float3(saturate(wi.footprint * 4.0), float(waterSprite == 2), saturate(length(p) / 128.0)) / max(ex, 1e-3);
-	} else
-#endif
+	float3 radiance = 0.0;
 	if (water) {
 #ifdef SHADE_OWN_TRANSLUCENT
 		float3 lit = shadeLit2(half3(1.0h), n, skyLight, blockLight, shadow, false, false, sf, sl);
+#ifdef SHADE_COLOR_LIGHT
+		lit += sf.ambientBlock.xyz * float3(shadeColor);
+#endif
 #ifdef SHADE_DYNLIGHT
 		lit += sf.ambientBlock.xyz * shadeDynamicLightsVol(dl, dlIrr, dlDir, p, float3(n), false, blockLight);
 #endif
@@ -396,9 +199,28 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 #else
 		half3 wetAlbedo = albedo;
 #endif
-		radiance = shadeLit2(wetAlbedo, materialN, dims ? half(0.0) : skyLight, blockLight, dims ? half(0.0) : shadow, thin, foliage, sf, sl,
-			p / max(length(p), 1e-4));
+		radiance = shadeLit2(wetAlbedo, materialN, dims ? half(0.0) : skyLight, blockLight, dims ? half(0.0) : shadow, thin, foliage, sf, sl, shadeLook2Near(p, sl));
 		if (dims) radiance += shadeLitDimsExtra(wetAlbedo, materialN, shadow, thin, foliage, p, sf, sl);
+#ifdef SHADE_COLOR_LIGHT
+		radiance += float3(wetAlbedo) * sf.ambientBlock.xyz * float3(shadeColor);
+#endif
+#if defined(SHADE_UW_CAUSTICS) && !defined(SHADE_OWN_TRANSLUCENT) && !defined(SHADE_LEAN_ABOVE)
+		if (!thin && SHADE_CAMERA_UNDERWATER(sf) && !dims && wph.tune.w > 0.0) {
+			float dy = wph.state.y - p.y;
+			if (dy > 0.05 && dy < 18.0) {
+				float2 lod = shadeCausticLod(max(length(dpx), length(dpy)));
+				float fade = exp(-dy * 0.2) * saturate(dy * 3.0) * lod.y;
+				half3 direct = shadeLit2Direct(materialN, skyLight, shadow, thin, foliage, sf, sl);
+				if (fade > 0.02 && max3(direct.r, direct.g, direct.b) > 1e-4h) {
+					float3 l = sf.lightDirWorld.xyz;
+					float2 x = p.xz + l.xz / max(l.y, 0.25) * dy + sf.cameraFract.xz + fmod(sf.cameraBlock.xz, 2048.0);
+					float kk = min(dy, 5.0) * 0.25 * 3.2 * wph.tune.x * (1.0 + 0.8 * wph.state.z) * lod.x;
+					float c = shadeCausticFocus(x, sf.sunPath.w, kk);
+					radiance += float3(wetAlbedo) * float3(direct) * ((c * 0.8 - 1.0) * min(0.75 * fade * wph.tune.w, 1.0));
+				}
+			}
+		}
+#endif
 #ifdef SHADE_DYNLIGHT
 		radiance += float3(wetAlbedo) * sf.ambientBlock.xyz * shadeDynamicLightsVol(dl, dlIrr, dlDir, p, float3(materialN), thin, blockLight);
 #endif
@@ -429,8 +251,7 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 			radiance += float3(albedo)*sf.ambientBlock.xyz*(emission*4.0*sl.user3.w);
 		}
 #endif
-		half tl = shadeLumaH(half3(texel.rgb));
-		if (blockLight > 0.92h && texel.r > 0.9 && tl > 0.62h && texel.r > texel.b + 0.12)
+		if (blockLight > 0.92h && texel.r > 0.9 && texel.r > texel.b + 0.12 && shadeLumaH(half3(texel.rgb)) > 0.62h)
 			radiance += float3(albedo) * float3(sf.ambientBlock.xyz) * ((netherLit ? 3.1 : 2.2) * sl.user0.w);
 #ifdef SHADE_WEATHER
 #if defined(SHADE_COLOR_SHADOW) && defined(MCOPT_HDR)
@@ -447,7 +268,7 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 			wl.n = n;
 			wl.sky = skyLight;
 			wl.shadow = shadow;
-			wl.pixel = in.fragCoord.xy;
+			wl.pixel = fragXY;
 #ifdef MCOPT_HDR
 			wl.prevExposure = sl.ssr.x > 0.5 ? sg.exposure.z : 0.0;
 			wl.histOk = sl.ssr.x > 0.5 && sl.ssr.y > 0.5;
@@ -469,10 +290,10 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 #else
 			float prevEx = 0.0;
 #endif
-			float4 gl = shadeGlossy(radiance, alpha, p, float3(n), in.fragCoord.xy, skyLight, shadow, ex, prevEx, sf, &sl, &sr, wp, skyLut,
+			float4 gl = shadeGlossy(radiance, alpha, p, float3(n), fragXY, skyLight, shadow, ex, prevEx, sf, &sl, &sr, wp, skyLut,
 			                        skyLutSmplr, sceneCopy, depthCopy, sr.prevScene, waterCoarse);
 #else
-			float4 gl = shadeGlossy(radiance, alpha, p, float3(n), in.fragCoord.xy, skyLight, shadow, ex, 0.0, sf, nullptr, nullptr, wp, skyLut,
+			float4 gl = shadeGlossy(radiance, alpha, p, float3(n), fragXY, skyLight, shadow, ex, 0.0, sf, nullptr, nullptr, wp, skyLut,
 			                        skyLutSmplr, sceneCopy, depthCopy, sceneCopy, waterCoarse);
 #endif
 			radiance = gl.rgb;
@@ -480,13 +301,478 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 		}
 #endif
 	}
-	float fogValue = SHADE_FOG_VALUE;
-#undef SHADE_FOG_VALUE
-	if (!dims && !(waterFull && SHADE_WDEV_IS(sf, SHADE_WDEV_NO_FOG))) {
+	return radiance;
+}
+
+#if defined(SHADE_OWN_TRANSLUCENT) && defined(SHADE_WATER) && (defined(SHADE_WP_COLD) || defined(SHADE_OWN_COLD_OTHER))
+static __attribute__((noinline)) float3 shadeOwnOtherFull(thread float &alpha, thread half &shadowOut, bool water, float3 p, half3 n, float4 vertexColor,
+	half skyLight, half blockLight, half shadowSky, bool thin, bool foliage, bool dims, bool endLit, bool netherLit,
+	float3 dpx, float3 dpy, float2 uv, float2 pixelSize, float2 du, float2 dv, float2 pbrDu, float2 pbrDv, int useRgss, int debug, float ex, float2 fragXY, half3 shadeColor,
+	texture2d<float> atlas, sampler atlasSampler, depth2d_array<float> shadowMap, sampler shadowCompare,
+	constant ShadeFrame &sf, constant ShadeLook &sl, constant ShadeGpu &sg, texture2d<half> skyLut, sampler skyLutSmplr
+#ifdef SHADE_DYNLIGHT
+	, constant ShadeDynLights &dl, texture3d<half> dlIrr, texture3d<half> dlDir
+#endif
 #ifdef MCOPT_HDR
-		radiance = shadeFogAir2(radiance, p, fogValue, 1.0 - float(fade), skyLut, skyLutSmplr, sf, sl, &sr);
+	, constant ShadeResources &sr
+#endif
+	, texture2d<half> sceneCopy, depth2d<float> depthCopy, constant ShadeWaterParams &wp, texture2d<float> waterCoarse) {
+	float4 texel = useRgss == 1 ? soSampleRgss(atlas, atlasSampler, uv, pixelSize, du, dv)
+	                            : soSampleNearestG(atlas, atlasSampler, uv, pixelSize, du, dv, sqrt(du * du + dv * dv));
+	float4 color = texel * vertexColor;
+	if (SO_CUTOUT && color.a < SO_CUTOUT_LIMIT) discard_fragment();
+	alpha = color.a;
+	half3 albedo = debug == 3 ? half3(0.45h) : shadeToLinear(half3(texel.rgb) * half3(vertexColor.rgb));
+	half shadow = (skyLight <= 0.3h && !endLit) || netherLit ? half(1.0)
+		: shadeShadow2(shadowMap, shadowCompare, sf, sl, p, n, thin || foliage, foliage, fragXY, shadowSky);
+#ifdef MCOPT_HDR
+	if (!dims && skyLight > 0.3h && shadow > 0.0h) shadow *= half(shadeCloudShadow(p, sl, sr.cloudShadow));
+#endif
+	shadowOut = shadow;
+	half3 materialN = n;
+	float4 materialS = float4(0.0);
+	float materialAo = 1.0;
+#if defined(MCOPT_HDR) && defined(SHADE_PBR)
+	bool pbr = any(abs(sl.user3.yzw) > 0.0) && !water;
+	if (pbr) {
+		if (abs(sl.user3.y) > 0.0) {
+			float4 nm = useRgss == 1 ? soSampleRgss(sr.pbrNormal, atlasSampler, uv, pixelSize, du, dv)
+			    : soSampleNearestG(sr.pbrNormal, atlasSampler, uv, pixelSize, du, dv, sqrt(du * du + dv * dv));
+			float2 xy = nm.rg * 2.0 - 1.0;
+			if (all(abs(nm.rg - 128.0 / 255.0) < 0.001)) xy = float2(0.0);
+			if (sl.user3.y < 0.0) xy.y = -xy.y;
+			xy *= abs(sl.user3.y);
+			float3 nn = normalize(float3(xy, sqrt(max(1.0 - dot(xy, xy), 0.001))));
+			float det = pbrDu.x * pbrDv.y - pbrDu.y * pbrDv.x;
+			float3 T = (dpx * pbrDv.y - dpy * pbrDu.y) * sign(det);
+			float3 B = (dpy * pbrDu.x - dpx * pbrDv.x) * sign(det);
+			T -= float3(n) * dot(T, float3(n)); B -= float3(n) * dot(B, float3(n));
+			if (dot(T, T) > 1e-20 && dot(B, B) > 1e-20)
+				materialN = half3(normalize(normalize(T) * nn.x + normalize(B) * nn.y + float3(n) * nn.z));
+			materialAo = mix(1.0, nm.b, min(abs(sl.user3.y), 1.0));
+		}
+		if (sl.user3.z > 0.0 || sl.user3.w > 0.0)
+			materialS = useRgss == 1 ? soSampleRgss(sr.pbrSpecular, atlasSampler, uv, pixelSize, du, dv)
+			    : soSampleNearestG(sr.pbrSpecular, atlasSampler, uv, pixelSize, du, dv, sqrt(du * du + dv * dv));
+	}
 #else
-		radiance = shadeFogAir2(radiance, p, fogValue, 1.0 - float(fade), skyLut, skyLutSmplr, sf, sl);
+	const bool pbr = false;
+#endif
+	return shadeOwnOther(alpha, water, p, n, materialN, materialS, materialAo, pbr, texel, albedo, half3(vertexColor.rgb),
+		skyLight, blockLight, shadow, thin, foliage, dims, netherLit, dpx, dpy, uv, debug, ex, fragXY, shadeColor,
+		atlas, atlasSampler, sf, sl, sg, skyLut, skyLutSmplr
+#ifdef SHADE_DYNLIGHT
+		, dl, dlIrr, dlDir
+#endif
+#ifdef MCOPT_HDR
+		, sr
+#endif
+		, sceneCopy, depthCopy, wp, waterCoarse);
+}
+#endif
+
+fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [[buffer(28)]], constant SoTerrain &t [[buffer(29)]],
+	constant SoFog &fog [[buffer(30)]], texture2d<float> atlas [[texture(26)]], sampler atlasSampler [[sampler(14)]],
+	texture2d<float> lightmap [[texture(27)]], sampler lightSampler [[sampler(15)]],
+	constant ShadeFrame &sf [[buffer(16)]], constant ShadeLook &sl [[buffer(17)]], constant ShadeGpu &sg [[buffer(18)]],
+	depth2d_array<float> shadowMap [[texture(16)]], sampler shadowCompare [[sampler(12)]],
+	texture2d<half> skyLut [[texture(17)]], sampler skyLutSmplr [[sampler(13)]]
+#ifdef SHADE_DYNLIGHT
+	, constant ShadeDynLights &dl [[buffer(24)]], texture3d<half> dlVis [[texture(23)]], texture3d<half> dlIrr [[texture(24)]]
+	, texture3d<half> dlDir [[texture(25)]]
+#endif
+#ifdef SHADE_WATER
+	, texture2d<half> sceneCopy [[texture(18)]], depth2d<float> depthCopy [[texture(19)]], constant ShadeWaterParams &wp [[buffer(23)]]
+#ifdef SHADE_PRICE_OLD
+	, texture2d<half> waterWaves [[texture(20)]], texture2d<float> waterCoarse [[texture(31)]], texture2d<half> waterDetail [[texture(22)]]
+#else
+	, texture2d<half> waterWaves [[texture(20)]], texture2d<float> waterCoarse [[texture(21)]], texture2d<half> waterDetail [[texture(22)]]
+#endif
+#ifdef SHADE_WATER_RHIST
+	, texture2d<half> rhPrev [[texture(29)]], texture2d<half, access::write> rhOut [[texture(30)]]
+#endif
+#endif
+#ifdef MCOPT_HDR
+	, constant ShadeResources &sr [[buffer(19)]]
+#endif
+#if defined(SHADE_UW_CAUSTICS) && !defined(SHADE_OWN_TRANSLUCENT)
+	, constant ShadeWaterHead &wph [[buffer(23)]]
+#endif
+	) {
+#if defined(SHADE_WATER) && defined(SHADE_WATER_RHIST)
+	if (wp.state.x > 0.5 && shadeQuadMax(in.fragCoord.z - depthCopy.read(uint2(in.fragCoord.xy))) < 0.0) return float4(0.0);
+#endif
+	float2 uv = in.texCoord0;
+	float2 pixelSize = 1.0 / float2(t.TextureSize);
+	float2 du = dfdx(uv);
+	float2 pbrDu = du;
+	float2 dv = dfdy(uv);
+	float2 pbrDv = dv;
+	float3 p = in.shadePos;
+	half blockLight = in.shadeLight.x, skyLight = in.shadeLight.y;
+	half fade = SO_RICH ? half(in.chunkVisibility) : half(1.0);
+	float4 vertexColor = SO_HALF ? float4(in.vertexColorH) : in.vertexColor;
+	float swayA = 0.0;
+	if (vertexColor.a > 1.0005) {
+		swayA = (vertexColor.a - 1.0) * 0.5;
+		vertexColor.a = 1.0;
+	}
+	float3 dpx = dfdx(p), dpy = dfdy(p);
+	float3 nf = cross(dpx, dpy);
+#ifdef SHADE_WATER
+	float waterFootprint = max(length(dpx), length(dpy));
+#endif
+	float mipScale = sf.cameraBlock.w > 0.0 ? sf.cameraBlock.w : 1.0;
+	du *= mipScale;
+	dv *= mipScale;
+#ifdef SHADE_WATER
+	int waterSprite = int(shadeQuadMax(float(shadeWaterSprite(uv, wp))));
+	bool waterFull = waterSprite > 0 && wp.state.x > 0.5 && !shadeDev(sf, SHADE_DEV_NO_WATER);
+	bool skipTex = waterFull;
+#else
+	const bool skipTex = false;
+#endif
+#if defined(SHADE_OWN_TRANSLUCENT) && defined(SHADE_WATER) && (defined(SHADE_WP_COLD) || defined(SHADE_OWN_COLD_OTHER))
+	float4 texel = float4(1.0);
+	float4 color = vertexColor;
+#else
+	float4 texel = float4(1.0);
+	if (!skipTex) {
+		if (g.UseRgss == 1) {
+			texel = soSampleRgss(atlas, atlasSampler, uv, pixelSize, du, dv);
+		} else {
+			texel = soSampleNearestG(atlas, atlasSampler, uv, pixelSize, du, dv, sqrt(du * du + dv * dv));
+		}
+	}
+	float4 color = texel * vertexColor;
+#ifdef SHADE_OWN_NONCE
+	if (in.fragCoord.x < -float(SHADE_OWN_NONCE)) discard_fragment();
+#endif
+	if (SO_CUTOUT && color.a < SO_CUTOUT_LIMIT) discard_fragment();
+#endif
+	float2 envFog = float2(fog.FogEnvironmentalStart, fog.FogEnvironmentalEnd), renderFog = float2(fog.FogRenderDistanceStart, fog.FogRenderDistanceEnd);
+	float4 fogColor = float4(fog.FogColor);
+#define SHADE_FOG_VALUE (max(shadeVanillaFog(p, envFog, renderFog), 1.0 - float(fade)))
+	nf *= rsqrt(max(dot(nf, nf), 1e-30));
+	if (dot(nf, p) > 0.0) nf = -nf;
+	half3 n = half3(nf);
+	half3 a = abs(n);
+	half amax = max(max(a.x, a.y), a.z);
+	bool thin = amax < 0.9h;
+	if (!thin) n = half3(a.x == amax ? sign(n.x) : 0.0h, a.x != amax && a.y == amax ? sign(n.y) : 0.0h, a.x != amax && a.y != amax ? sign(n.z) : 0.0h);
+#ifdef SHADE_LEAN_OW
+	const bool dims = false;
+#elif defined(SHADE_LEAN_NETHER)
+	const bool dims = true;
+#else
+	bool dims = sf.flags.x != SHADE_DIM_OVERWORLD;
+#endif
+	if (dims && !shadeDimsLit(sf)) {
+#if defined(SHADE_OWN_TRANSLUCENT) && defined(SHADE_WATER) && (defined(SHADE_WP_COLD) || defined(SHADE_OWN_COLD_OTHER))
+		if (!skipTex) {
+			texel = g.UseRgss == 1 ? soSampleRgss(atlas, atlasSampler, uv, pixelSize, du, dv)
+			                       : soSampleNearestG(atlas, atlasSampler, uv, pixelSize, du, dv, sqrt(du * du + dv * dv));
+			color = texel * vertexColor;
+			if (SO_CUTOUT && color.a < SO_CUTOUT_LIMIT) discard_fragment();
+		}
+#endif
+		float2 lightUv = clamp(float2(in.shadeLight) * (240.0 / 256.0) + 0.5 / 16.0, float2(0.5 / 16.0), float2(15.5 / 16.0));
+		color.rgb *= lightmap.sample(lightSampler, lightUv, level(0.0)).rgb * float(shadeVanillaFace(n, sf.flags.x));
+#ifdef SHADE_DYNLIGHT
+		{
+			float3 dyn = shadeDynamicLightsVol(dl, dlIrr, dlDir, p, float3(n), thin, half(0.0));
+			if (dyn.x + dyn.y + dyn.z > 1e-4) {
+				float b = float(blockLight), have = max(b / (4.0 - 3.0 * b), 0.12);
+				float3 want = sqrt(dyn) * float3(1.0, 0.86, 0.72);
+				color.rgb *= min(max(want / have, 1.0), 12.0);
+			}
+		}
+#endif
+		float fogValue = SHADE_FOG_VALUE;
+		return float4(shadeVanillaOut(mix(color.rgb, fogColor.rgb, float3(fogValue * fogColor.a)), sl), color.a);
+	}
+	if (shadeDev(sf, SHADE_DEV_FLAT_LIGHT)) return float4(shadeVanillaOut(color.rgb, sl), color.a);
+	float ex = shadeExposure(sf, sg);
+	int debug = sf.flags.w;
+	bool foliage = SO_CUTOUT_PASS && !thin;
+#ifndef SHADE_WATER
+	bool waterFull = false;
+#endif
+#ifdef SHADE_LEAN_OW
+	const bool endLit = false, netherLit = false;
+#elif defined(SHADE_LEAN_NETHER)
+	const bool endLit = false, netherLit = true;
+#else
+	bool endLit = sf.flags.x == SHADE_DIM_END, netherLit = sf.flags.x == SHADE_DIM_NETHER;
+#endif
+	half shadowSky = endLit ? half(1.0) : skyLight;
+	float alpha = color.a;
+#ifdef SHADE_OWN_TRANSLUCENT
+	half3 tint = half3(vertexColor.rgb);
+	bool water = n.y > 0.5h && max3(tint.r, tint.g, tint.b) - min3(tint.r, tint.g, tint.b) > 0.08h && !SHADE_CAMERA_UNDERWATER(sf)
+		&& !shadeDev(sf, SHADE_DEV_NO_WATER);
+#ifdef SHADE_WATER
+	if (waterSprite == 0) water = false;
+#endif
+#else
+	bool water = false;
+#endif
+#if defined(SHADE_OWN_TRANSLUCENT) && defined(SHADE_WATER) && (defined(SHADE_WP_COLD) || defined(SHADE_OWN_COLD_OTHER))
+	half shadow = half(1.0);
+	if (waterFull) {
+#ifndef SHADE_PRICE_NOWSHADOW
+		shadow = (skyLight <= 0.3h && !endLit) || netherLit ? half(1.0)
+#ifdef SHADE_WOFF_WSHADOW
+			: shadeShadow(shadowMap, shadowCompare, sf, p, n, false);
+#elif defined(SHADE_WFAR_SHADOW)
+			: (n.y > 0.5h && sl.waterShadow.x > 0.0 ? (SHADE_FAR_NOSHADOW ? shadeWaterShadowFar(shadowMap, shadowCompare, sf, p, n)
+				: shadeShadowSoft(shadowMap, shadowCompare, sf, p, n, sl.waterShadow.x * (1.0 - shadeWaterFarT(wp, length(p))), in.fragCoord.xy, sl.waterShadow.z))
+			                                        : shadeShadow(shadowMap, shadowCompare, sf, p, n, false));
+#else
+			: (n.y > 0.5h && sl.waterShadow.x > 0.0 ? shadeShadowSoft(shadowMap, shadowCompare, sf, p, n, sl.waterShadow.x, in.fragCoord.xy, sl.waterShadow.z)
+			                                        : shadeShadow(shadowMap, shadowCompare, sf, p, n, false));
+#endif
+#endif
+#ifdef MCOPT_HDR
+		if (!dims && skyLight > 0.3h && shadow > 0.0h) shadow *= half(shadeCloudShadow(p, sl, sr.cloudShadow));
+#endif
+	}
+#else
+	half3 albedo = shadeToLinear(half3(texel.rgb) * half3(vertexColor.rgb));
+	if (debug == 3) albedo = half3(0.45h);
+#ifdef SHADE_PRICE_NOWSHADOW
+	half shadow = (skyLight <= 0.3h && !endLit) || netherLit || waterFull ? half(1.0)
+#else
+	half shadow = (skyLight <= 0.3h && !endLit) || netherLit ? half(1.0)
+#endif
+#ifdef SHADE_WOFF_WSHADOW
+		: waterFull ? shadeShadow(shadowMap, shadowCompare, sf, p, n, false)
+#elif defined(SHADE_WFAR_SHADOW)
+		: waterFull ? (n.y > 0.5h && sl.waterShadow.x > 0.0 ? (SHADE_FAR_NOSHADOW ? shadeWaterShadowFar(shadowMap, shadowCompare, sf, p, n)
+			: shadeShadowSoft(shadowMap, shadowCompare, sf, p, n, sl.waterShadow.x * (1.0 - shadeWaterFarT(wp, length(p))), in.fragCoord.xy, sl.waterShadow.z))
+		                                                    : shadeShadow(shadowMap, shadowCompare, sf, p, n, false))
+#else
+		: waterFull ? (n.y > 0.5h && sl.waterShadow.x > 0.0 ? shadeShadowSoft(shadowMap, shadowCompare, sf, p, n, sl.waterShadow.x, in.fragCoord.xy, sl.waterShadow.z)
+		                                                    : shadeShadow(shadowMap, shadowCompare, sf, p, n, false))
+#endif
+		: shadeShadow2(shadowMap, shadowCompare, sf, sl, p, n, thin || foliage, foliage, in.fragCoord.xy, shadowSky);
+#ifdef MCOPT_HDR
+	if (!dims && skyLight > 0.3h && shadow > 0.0h) shadow *= half(shadeCloudShadow(p, sl, sr.cloudShadow));
+#endif
+	half3 materialN = n;
+	float4 materialS = float4(0.0);
+	float materialAo = 1.0;
+#if defined(MCOPT_HDR) && defined(SHADE_PBR)
+	bool pbr = any(abs(sl.user3.yzw) > 0.0) && !waterFull && !water;
+	if (pbr) {
+		if (abs(sl.user3.y) > 0.0) {
+			float4 nm = g.UseRgss == 1 ? soSampleRgss(sr.pbrNormal, atlasSampler, uv, pixelSize, du, dv)
+			    : soSampleNearestG(sr.pbrNormal, atlasSampler, uv, pixelSize, du, dv, sqrt(du*du+dv*dv));
+			float2 xy = nm.rg * 2.0 - 1.0;
+			if (all(abs(nm.rg - 128.0/255.0) < 0.001)) xy = float2(0.0);
+			if (sl.user3.y < 0.0) xy.y = -xy.y;
+			xy *= abs(sl.user3.y);
+			float3 nn = normalize(float3(xy, sqrt(max(1.0-dot(xy,xy), 0.001))));
+			float det = pbrDu.x*pbrDv.y - pbrDu.y*pbrDv.x;
+			float3 T = (dpx*pbrDv.y - dpy*pbrDu.y) * sign(det);
+			float3 B = (dpy*pbrDu.x - dpx*pbrDv.x) * sign(det);
+			T -= float3(n)*dot(T,float3(n)); B -= float3(n)*dot(B,float3(n));
+			if (dot(T,T)>1e-20 && dot(B,B)>1e-20)
+				materialN = half3(normalize(normalize(T)*nn.x + normalize(B)*nn.y + float3(n)*nn.z));
+			materialAo = mix(1.0, nm.b, min(abs(sl.user3.y),1.0));
+		}
+		if (sl.user3.z > 0.0 || sl.user3.w > 0.0)
+			materialS = g.UseRgss == 1 ? soSampleRgss(sr.pbrSpecular, atlasSampler, uv, pixelSize, du, dv)
+			    : soSampleNearestG(sr.pbrSpecular, atlasSampler, uv, pixelSize, du, dv, sqrt(du*du+dv*dv));
+	}
+#endif
+#endif
+	float3 radiance;
+#ifdef SHADE_WATER
+	if (waterFull) {
+		half3 up = half3(0.0h, 1.0h, 0.0h);
+		ShadeWaterIn wi;
+		wi.p = p;
+		wi.nFace = float3(n);
+		wi.footprint = waterFootprint;
+		wi.flowDir = waterSprite == 2 && n.y > 0.5h ? shadeWaterFlowDir(dpx, dpy, pbrDu, pbrDv) : float2(0.0);
+		wi.pixel = in.fragCoord.xy;
+		wi.depth = in.fragCoord.z;
+		wi.tint = tint;
+		wi.sky = skyLight;
+		wi.shadow = shadow;
+		{
+			float b = float(blockLight), s = saturate(float(skyLight) * 2.0), c = 1.0 - s * s;
+			wi.cave = half4(half(smoothstep(0.3, 0.8, b) * sl.waterShadow.w), half(c * sl.eye.z), half(saturate(c * sl.eye.y)), half(sl.bloom.w));
+		}
+		wi.dxz = float4(dpx.xz, dpy.xz);
+		wi.detail = float4(0.0);
+#ifdef SHADE_WATER_DETAIL
+#ifndef SHADE_PRICE_NODETAIL
+		if (!SHADE_FAR_NODETAIL && !SHADE_WDEV_IS(sf, SHADE_WDEV_NO_DETAIL) && (n.y > 0.5h || (n.y < -0.5h && SHADE_CAMERA_UNDERWATER(sf))) && wp.state.w > 0.5) wi.detail = shadeWaterDetailIn(wi, sf, waterDetail);
+#endif
+#endif
+#ifdef SHADE_WATER_SWELL
+		wi.swell = float4(0.0);
+		float swellOpen = 0.0;
+		if (n.y > 0.5h && waterSprite == 1 && wp.swell.x > 0.0 && !SHADE_CAMERA_UNDERWATER(sf)) {
+#ifdef MCOPT_HDR
+			swellOpen = shadeWaterOpen(p, sf, wp, sr.waterOpen);
+#else
+			swellOpen = 1.0;
+#endif
+			float amp = wp.swell.x * (1.0 + 0.8 * wp.state.z) * (1.0 + 0.6 * sf.weather.y) * swellOpen;
+#ifndef SHADE_PRICE_NOSWELL
+			if (amp > 0.0) {
+#if defined(MCOPT_HDR) && defined(SHADE_WATER_SWELL_BAKED)
+				if (wp.far.w > 0.5) wi.swell = shadeWaterSwellSample(shadeWaterXZ(p.xz, sf), wi.dxz, amp, sr.waterSwell);
+#elif defined(MCOPT_HDR)
+				wi.swell = wp.far.w > 0.5 ? shadeWaterSwellSample(shadeWaterXZ(p.xz, sf), wi.dxz, amp, sr.waterSwell)
+				                          : shadeWaterSwell(shadeWaterXZ(p.xz, sf), shadeWaterTime(sf), wi.dxz, amp);
+#else
+				wi.swell = shadeWaterSwell(shadeWaterXZ(p.xz, sf), shadeWaterTime(sf), wi.dxz, amp);
+#endif
+			}
+#endif
+		}
+#endif
+#if defined(SHADE_WAVE_BAKE) && !defined(SHADE_LEAN_NOFALLS)
+		if (shadeWaterIsFall(float(n.y), sl.bloom.w, wp)) wi.nFace = shadeWaterFallNormal(wi, sf, waterWaves);
+#endif
+		bool underBelow = SHADE_CAMERA_UNDERWATER(sf) && n.y < -0.5h;
+		wi.lit = underBelow ? float3(0.0) : shadeLit2(half3(1.0h), up, skyLight, blockLight, shadow, false, false, sf, sl);
+#ifdef SHADE_COLOR_LIGHT
+		if (!underBelow) wi.lit += sf.ambientBlock.xyz * float3(in.shadeColor);
+#endif
+#ifdef SHADE_DYNLIGHT
+		float3 dlSpec = float3(0.0);
+		if (!underBelow && dl.info.x > 0u) {
+			if (n.y > 0.5h) {
+				uint2 dlm = shadeDlMask(dl, p);
+				if ((dlm.x | dlm.y) != 0u) {
+					float3 V = -normalize(p - shadeEye(sf.invViewProj));
+					float3 dlN = normalize(float3(0.0, 1.0, 0.0) + float3(wi.detail.x, 0.0, wi.detail.y) * 0.35);
+					wi.lit += sf.ambientBlock.xyz * shadeDynamicLightsSpec(dl, dlVis, p, dlN, blockLight, V, 160.0, dlSpec);
+					float fm = 1.0 - saturate(dot(dlN, V));
+					float fm2 = fm * fm;
+					float fres = 0.02 + 0.98 * fm2 * fm2 * fm;
+					dlSpec *= sf.ambientBlock.xyz * (0.25 + 3.0 * fres);
+				}
+			} else {
+				wi.lit += sf.ambientBlock.xyz * shadeDynamicLightsVol(dl, dlIrr, dlDir, p, float3(n), false, blockLight);
+			}
+		}
+#endif
+		wi.exposure = ex;
+		wi.user = &sl; // Russet: the player's water settings, HDR or not (water.metal ShadeWaterIn.user)
+#ifdef MCOPT_HDR
+#ifdef SHADE_SSR_PREV
+		wi.prevExposure = sl.ssr.x > 0.5 ? sg.exposure.z : 0.0;
+		wi.look = &sl;
+#else
+		wi.prevExposure = 0.0;
+		wi.look = nullptr;
+#endif
+		wi.res = &sr;
+		wi.fog = SHADE_CAMERA_UNDERWATER(sf) ? shadeLdrToHdr(sf.fogColor.rgb, sl) / max(ex, 1e-6) : float3(0.0);
+		texture2d<half> prevScene = sr.prevScene;
+#else
+		wi.prevExposure = 0.0;
+		wi.look = nullptr;
+		wi.res = nullptr;
+		wi.fog = SHADE_CAMERA_UNDERWATER(sf) ? shadeWaterDisplayRadiance(half3(sf.fogColor.rgb), ex) : float3(0.0);
+		texture2d<half> prevScene = sceneCopy;
+#endif
+		radiance = shadeWaterSurface(wi, sf, wp, skyLut, skyLutSmplr, sceneCopy, depthCopy, prevScene, waterWaves, waterCoarse SHADE_RH_ARGS);
+#if defined(SHADE_WAVE_BAKE) && !defined(SHADE_LEAN_NOFALLS)
+		if (shadeWaterIsFall(float(n.y), sl.bloom.w, wp)) radiance = mix(radiance, wi.lit * 0.55, shadeWaterFallFoam(p, float3(n), waterFootprint, sl.bloom.w, sf));
+#endif
+#ifdef SHADE_DYNLIGHT
+		radiance += dlSpec;
+#endif
+		alpha = 1.0;
+		if (debug == 7) radiance = float3(saturate(wi.footprint * 4.0), float(waterSprite == 2), saturate(length(p) / 128.0)) / max(ex, 1e-3);
+#ifdef SHADE_WATER_SWELL
+		if (debug == 9) radiance = float3(swellOpen, saturate(length(wi.swell.xy) * 10.0), saturate(sqrt(wi.swell.w) * 20.0)) / max(ex, 1e-3);
+#endif
+	} else
+#endif
+#if defined(SHADE_OWN_TRANSLUCENT) && (defined(SHADE_PRICE_NONW) || defined(SHADE_PRICE_NOM1))
+	if (true) {
+		radiance = float3(albedo) * 0.5;
+#ifndef SHADE_PRICE_NOM1
+		if (water) radiance = shadeWater(float3(1.0), tint, shadeLumaH(half3(texel.rgb)), alpha, p, skyLight, shadow, skyLut, skyLutSmplr, sf).rgb;
+#endif
+#ifndef SHADE_PRICE_NONW
+		if (!water) radiance = shadeLit2(albedo, materialN, skyLight, blockLight, shadow, thin, foliage, sf, sl, shadeLook2Near(p, sl));
+#endif
+	} else
+#endif
+#if defined(SHADE_OWN_TRANSLUCENT) && defined(SHADE_WATER) && (defined(SHADE_WP_COLD) || defined(SHADE_OWN_COLD_OTHER))
+	{
+	radiance = shadeOwnOtherFull(alpha, shadow, water, p, n, vertexColor, skyLight, blockLight, shadowSky, thin, foliage, dims, endLit, netherLit,
+		dpx, dpy, uv, pixelSize, du, dv, pbrDu, pbrDv, g.UseRgss, debug, ex, in.fragCoord.xy,
+#ifdef SHADE_COLOR_LIGHT
+		in.shadeColor,
+#else
+		half3(0.0h),
+#endif
+		atlas, atlasSampler, shadowMap, shadowCompare, sf, sl, sg, skyLut, skyLutSmplr
+#ifdef SHADE_DYNLIGHT
+		, dl, dlIrr, dlDir
+#endif
+#ifdef MCOPT_HDR
+		, sr
+#endif
+		, sceneCopy, depthCopy, wp, waterCoarse);
+	}
+#else
+	{
+	radiance = shadeOwnOther(alpha, water, p, n, materialN, materialS, materialAo,
+#if defined(MCOPT_HDR) && defined(SHADE_PBR)
+		pbr,
+#else
+		false,
+#endif
+		texel, albedo,
+#ifdef SHADE_OWN_TRANSLUCENT
+		tint,
+#else
+		half3(0.0h),
+#endif
+		skyLight, blockLight, shadow, thin, foliage, dims, netherLit, dpx, dpy, uv, debug, ex, in.fragCoord.xy,
+#ifdef SHADE_COLOR_LIGHT
+		in.shadeColor,
+#else
+		half3(0.0h),
+#endif
+		atlas, atlasSampler, sf, sl, sg, skyLut, skyLutSmplr
+#ifdef SHADE_DYNLIGHT
+		, dl, dlIrr, dlDir
+#endif
+#ifdef MCOPT_HDR
+		, sr
+#endif
+#if defined(SHADE_UW_CAUSTICS) && !defined(SHADE_OWN_TRANSLUCENT)
+		, wph
+#endif
+#ifdef SHADE_WATER
+		, sceneCopy, depthCopy, wp, waterCoarse
+#endif
+		);
+	}
+#endif
+	float fogValue = (SO_LEAN && sf.fogColor.a <= 0.0 && sl.fogMisc.z <= 0.0) ? 0.0 : SHADE_FOG_VALUE;
+#undef SHADE_FOG_VALUE
+#ifdef SHADE_PRICE_NOWFOG
+	if (!dims && !waterFull) {
+#else
+	if (!dims && !(waterFull && SHADE_WDEV_IS(sf, SHADE_WDEV_NO_FOG))) {
+#endif
+#ifdef MCOPT_HDR
+		radiance = shadeFogAir2(radiance, p, fogValue, 1.0 - float(fade), skyLut, skyLutSmplr, sf, sl, &sr, SO_LEAN);
+#else
+		radiance = shadeFogAir2(radiance, p, fogValue, 1.0 - float(fade), skyLut, skyLutSmplr, sf, sl, nullptr, SO_LEAN);
 #endif
 	}
 	float3 rgb = shadeFinish2(radiance, fogValue, sf, sl, ex);
@@ -496,5 +782,5 @@ fragment float4 shade_own_fs(ShadeOwnIn in [[stage_in]], constant SoGlobals &g [
 		float3 tint1 = sf.flags.z == 0 ? float3(1.0, 0.3, 0.3) : d < sf.cascadeSplits.x ? float3(0.4, 1.0, 0.4) : d < sf.cascadeSplits.y ? float3(0.4, 0.6, 1.0) : float3(1.0);
 		rgb = shadeVanillaOut(tint1 * (0.25 + 0.75 * float(shadow)), sl);
 	}
-	return float4(rgb, alpha);
+	return float4(rgb, swayA > 0.0 ? 2.0 + swayA : alpha);
 }

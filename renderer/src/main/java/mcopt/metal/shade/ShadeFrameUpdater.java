@@ -1,5 +1,4 @@
-// Modified for Russet: the frame and the water fog only while the shaders draw (Shade.on), as they can be switched while the game runs;
-// the Soft style's colours (ShadeSoft).
+// Modified for Russet: the frame and the water fog only while the shaders draw (Shade.on), as they can be switched while the game runs.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -154,15 +153,16 @@ public final class ShadeFrameUpdater {
 		f.dimension = sky.skybox == DimensionType.Skybox.OVERWORLD ? ShadeFrame.DIM_OVERWORLD
 			: sky.skybox == DimensionType.Skybox.END ? ShadeFrame.DIM_END : ShadeFrame.DIM_NETHER;
 		if (f.dimension == ShadeFrame.DIM_OVERWORLD) {
-			Shade.celestial(sky.sunAngle, DIR);
+			double sunAngle = SunClock.angle(sky.sunAngle, 0);
+			Shade.celestial(sunAngle, DIR);
 			f.sunDir.set((float) DIR[0], (float) DIR[1], (float) DIR[2]);
-			Shade.celestial(sky.moonAngle, DIR);
+			Shade.celestial(SunClock.angle(sky.moonAngle, 1), DIR);
 			f.moonDir.set((float) DIR[0], (float) DIR[1], (float) DIR[2]);
 			int phase = Live.b(ShadeLook.U + "moonPhases", true) ? sky.moonPhase.index() : 0;
 			f.moonPhase = MOON_BRIGHTNESS[Math.floorMod(phase, 8)];
 			moonPhaseIndex = phase;
 			f.starBrightness = sky.starBrightness;
-			f.dayTime = (float) (sky.sunAngle / (2 * Math.PI) - Math.floor(sky.sunAngle / (2 * Math.PI)));
+			f.dayTime = (float) (sunAngle / (2 * Math.PI) - Math.floor(sunAngle / (2 * Math.PI)));
 			Vector3fc skyColor = sky.skyColor;
 			if (skyColor != null) {
 				f.skyColor[0] = skyColor.x();
@@ -207,8 +207,6 @@ public final class ShadeFrameUpdater {
 		f.eyeSkyLight = level != null ? level.getBrightness(LightLayer.SKY, camera.blockPos) : 15;
 		var lightmap = game.lightmapRenderState;
 		f.nightVision = lightmap.nightVisionEffectIntensity;
-		f.brightness = lightmap.brightness;
-		f.worldTime = level != null ? Math.floorMod(level.getOverworldClockTime(), 24000L) : 6000f;
 		f.minAmbient = (0.0025f + 0.02f * lightmap.brightness) * Live.f(ShadeLook.U + "caveLight", 1f, 0f, 6f) + 0.25f * f.nightVision;
 
 		if (!warnedOit && mc.gameRenderer.useImprovedTransparency()) {
@@ -241,7 +239,6 @@ public final class ShadeFrameUpdater {
 		}
 		ShadeShadows.beforePack(camera, f);
 		LOOK.update(f, moonPhaseIndex, dt);
-		ShadeSoft.update(f, sky, moonPhaseIndex, Math.min(dt, 0.25f), snap); // Russet: the Soft style's light and sky in place of the above
 		if (mcopt.metal.shade.weather.ShadeWeather.ON) {
 			mcopt.metal.shade.weather.WeatherFrame.update(level, x, y, z, f.rain, f.thunder, f.dimension == ShadeFrame.DIM_OVERWORLD, Math.min(dt, 0.25f),
 				(float) (state.gameTime / 24000L), (float) ((now / 1_000_000L) % 3_600_000L) / 1000f, snap);
@@ -251,8 +248,10 @@ public final class ShadeFrameUpdater {
 			float waterRain = mcopt.metal.shade.weather.ShadeWeather.ON ? mcopt.metal.shade.weather.ShadeWeather.rainIntensity() : f.rain;
 			mcopt.metal.shade.water.WaterFrame.update(ShadeBindings.ctx(), level, x, y, z, f.underwater, waterRain);
 		}
+		ShadeFoliage.frame(level, x, y, z, f.rain, f.thunder, partial);
 		f.pack(ShadeBindings.nextSlot());
 		ShadePbr.frame();
+		if (mcopt.metal.shade.water.ShadeWater.ON) mcopt.metal.shade.water.ShadeWater.publishOpen();
 		LOOK.pack(ShadeBindings.currentLook(), f);
 		mcopt.metal.shade.dims.ShadeDims.pack(ShadeBindings.currentLook(), ShadeBindings.currentSlot(), f);
 		if (mcopt.metal.shade.dims.ShadeXdr.active()) mcopt.metal.shade.dims.ShadeXdr.frame(Math.min(dt, 0.25f));
@@ -270,6 +269,7 @@ public final class ShadeFrameUpdater {
 		if (mcopt.metal.shade.water.ShadeWater.ON) mcopt.metal.shade.water.ShadeWater.bake(ShadeBindings.ctx(), enc);
 		if (ShadeConfig.HDR && !ShadeBindings.fallback()) mcopt.metal.shade.weather.ShadeWeather.bakeNoise(enc);
 		if (ShadeConfig.HDR && !ShadeBindings.fallback()) ShadePost.beginWorld(encoder, enc, mc.gameRenderer.mainRenderTarget());
+		if (ShadeConfig.HDR && !ShadeBindings.fallback()) mcopt.metal.shade.water.ShadeWaterPano.update(enc, f);
 		if (LOG_EVERY > 0 && now - lastLog > LOG_EVERY * 1_000_000_000L) {
 			lastLog = now;
 			System.out.println(String.format(java.util.Locale.ROOT, "[mcopt] shade: e %.1f deg, exposure ref %.3f gpu %.3f, metered log2 %.2f, sat %.2f, contrast %.2f, bloom %.3f, mist %.2f, wb %.0f%s",

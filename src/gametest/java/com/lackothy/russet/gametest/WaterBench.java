@@ -4,6 +4,7 @@ import com.lackothy.russet.video.VideoOptions;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -118,13 +119,6 @@ final class WaterBench {
                         reflections(true);
                     }
                 }
-                case "old far water" -> {
-                    if (Shade.on()) {
-                        System.setProperty("mcopt.lod.shadeWater", "false");
-                        measure(context, view, name, () -> { });
-                        System.clearProperty("mcopt.lod.shadeWater");
-                    }
-                }
                 case "no plants" -> {
                     for (int x = at[0] - 256; x < at[0] + 256; x += 28) {
                         for (int z = at[1] - 256; z < at[1] + 256; z += 28) {
@@ -151,6 +145,21 @@ final class WaterBench {
                         Shade.debugView = Integer.parseInt(name.substring(6).trim());
                         measure(context, view, name, () -> { });
                         Shade.debugView = Shade.DEBUG;
+                    } else if (name.startsWith("set ")) {
+                        Map<String, String> was = new HashMap<>();
+                        for (String pair : name.substring(4).trim().split("\\+")) {
+                            String[] kv = pair.split("=", 2);
+                            was.put(kv[0], System.getProperty(kv[0]));
+                            System.setProperty(kv[0], kv[1]);
+                        }
+                        ShadeSettings.sync();
+                        context.waitTicks(40);
+                        measure(context, view, name, () -> { });
+                        was.forEach((k, v) -> {
+                            if (v == null) System.clearProperty(k);
+                            else System.setProperty(k, v);
+                        });
+                        ShadeSettings.sync();
                     } else if (name.startsWith("resolution ") && Shade.on()) {
                         String was = System.getProperty("mcopt.shade.resolution", "auto");
                         System.setProperty("mcopt.shade.resolution", name.substring(11).trim());

@@ -36,6 +36,7 @@ final class Recorder {
 	private static final String SIZE = System.getProperty("mcopt.rec.size", "1920x1080");
 	private static final String CROP = System.getProperty("mcopt.rec.crop", "").trim();
 	private static final double FPS = Double.parseDouble(System.getProperty("mcopt.rec.fps", "60"));
+	private static final boolean EVERY_FRAME = Boolean.getBoolean("mcopt.rec.everyFrame");
 	private static final String START = System.getProperty("mcopt.rec.start", "0").trim();
 	private static final String STOP = System.getProperty("mcopt.rec.stop", "").trim();
 	private static final double DURATION = Double.parseDouble(System.getProperty("mcopt.rec.duration", "0"));
@@ -285,7 +286,7 @@ final class Recorder {
 			this.gateOn = on;
 			if (!on) return;
 		}
-		long k =(long) Math.floor((now - this.t0) / this.periodNs);
+		long k = EVERY_FRAME ? this.lastK + 1 : (long) Math.floor((now - this.t0) / this.periodNs);
 		if (k <= this.lastK) return;
 		int w = view.getWidth(0), h = view.getHeight(0);
 		if (w != this.srcW || h != this.srcH) this.layout(w, h);

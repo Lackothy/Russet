@@ -1,4 +1,4 @@
-// Modified for Russet: lit mobs and the lit hand read again as a reload's pipelines go in (reread).
+// Modified for Russet: lit mobs and the lit hand read again as a reload's pipelines go in (reread); Particle Rain's blended particles lit too.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -38,7 +38,10 @@ public final class ShadeEntity {
 		Map.entry("minecraft:pipeline/armor_translucent", 0), Map.entry("minecraft:pipeline/banner_pattern", 0),
 		Map.entry("minecraft:pipeline/item_cutout", 0), Map.entry("minecraft:pipeline/item_translucent", 0),
 		Map.entry("minecraft:pipeline/solid_block", 1), Map.entry("minecraft:pipeline/cutout_block", 1), Map.entry("minecraft:pipeline/translucent_block", 1),
-		Map.entry("minecraft:pipeline/opaque_particle", 2), Map.entry("minecraft:pipeline/translucent_particle", 2));
+		Map.entry("minecraft:pipeline/opaque_particle", 2), Map.entry("minecraft:pipeline/translucent_particle", 2),
+		// Russet: Particle Rain's rain and snow (its own pipeline over the game's particle shaders: com.lackothy.russet.rain's
+		// BlendedParticleRenderType), so they take the shaders' light and lightning flash like the game's particles
+		Map.entry("russet:pipeline/particle_blended", 2));
 
 	private static final ThreadLocal<boolean[]> VERTEX_LIT = ThreadLocal.withInitial(() -> new boolean[1]);
 	private static final Set<String> LOGGED = ConcurrentHashMap.newKeySet();

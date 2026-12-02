@@ -17,9 +17,15 @@ abstract class FramerateLimiterMixin {
 	@Inject(method = "limitDisplayFPS", at = @At("HEAD"), cancellable = true)
 	private static void mcopt$preciseWait(int framerateLimit, CallbackInfo ci) {
 		if (!FrameWait.ENABLED) return;
+		if (FrameWait.skipForVsync(framerateLimit)) {
+			lastFrameTime = System.nanoTime();
+			ci.cancel();
+			return;
+		}
 		long remaining = lastFrameTime + FrameWait.interval(framerateLimit) - System.nanoTime();
 		if (remaining > 0) FrameWait.sleep(remaining);
 		lastFrameTime = System.nanoTime();
+		FrameWait.onLimiterEnd(lastFrameTime);
 		ci.cancel();
 	}
 }

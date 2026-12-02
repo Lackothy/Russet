@@ -378,7 +378,7 @@ public final class Pages {
     }
 
     private static Section shaders() {
-        String about = "Real shadows, volumetric clouds, reflective water and soft light, drawn in Metal, with no "
+        String about = "Real shadows, god rays, volumetric clouds and reflective water, drawn in Metal, with no "
             + "shader pack. They run hotter and lower the frame rate.";
         List<Row> rows = new ArrayList<>(List.of(
             new Row.Switch(Component.literal("Russet Shaders"), ShadeLive.canSwitch(true)
@@ -391,7 +391,7 @@ public final class Pages {
                     ShaderRows.switchTo(on);
                 }, false, values -> true)));
         if (Shade.INSTALLED) {
-            rows.add(ShaderRows.preset(Pages::shadersOn));
+            rows.addAll(ShaderRows.main(Pages::shadersOn));
         }
         return new Section("Russet Shaders", rows);
     }

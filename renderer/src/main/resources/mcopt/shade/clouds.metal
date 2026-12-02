@@ -7,10 +7,11 @@
 // limitations under the License.
 //
 // Portions adapted from Photon Shaders by Benjamin Stott ("sixthsurge"), MIT License, commit 26c2906e
-// (include/sky/clouds/common.glsl, cumulus.glsl, cirrus.glsl; program/d2_clouds_upscaling.fsh): the cumulus altitude
+// (include/sky/clouds/common.glsl, cumulus.glsl, cirrus.glsl, altocumulus.glsl; program/d2_clouds_upscaling.fsh): the cumulus altitude
 // shaping (flat bases, egg-shaped tops), the "powder" brightening of dense cores, the cloud phase function as a mix of a
 // strong forward lobe and a backward one, the octave loop of the multiple-scattering approximation, the aerial perspective
-// blend toward the clear sky by the clouds' apparent distance, and the checkerboard + reprojected-history upscaling.
+// blend toward the clear sky by the clouds' apparent distance, the checkerboard + reprojected-history upscaling, and (2026-11)
+// the altocumulus layer's density and short march (cloudAlto*, see there).
 // History reprojection with Catmull-Rom sampling after Matt Pettineo (MJP), "Bicubic texture filtering with the Catmull-Rom
 // spline in 9 / 5 taps" (gist TheRealMJP/c83b8c0f46b63f3a88a5986f4fa982b1), MIT License (5-tap variant, as taa.metal).
 // Everything else (units in blocks, the density model, the slab on a curved world, the weather map, the cirrus layer, the
@@ -59,8 +60,14 @@ struct CloudParams {
 	float4 shadowDir;
 	float4 art;
 	float4 shear;
+	float4 art2;
+	float4 alto;
+	float4 art3;
+	float4 alto2;
+	float4 hz;
+	float4 look2;
 };
-static_assert(sizeof(CloudParams) == 448, "CloudParams layout (CloudParams.java)");
+static_assert(sizeof(CloudParams) == 544, "CloudParams layout (CloudParams.java)");
 
 #define CLOUD_DEV_OLD_RESOLVE 1024
 #define CLOUD_DEV_OLD_MARCH 2048
@@ -88,6 +95,7 @@ static inline bool cloudMode(constant CloudParams &c, int bit) { return ((cloudF
 constexpr sampler cloudRep(filter::linear, address::repeat);
 constexpr sampler cloudRepMip(filter::linear, mip_filter::nearest, address::repeat);
 constexpr sampler cloudClamp(filter::linear, address::clamp_to_edge);
+constexpr sampler cloudRepMipL(filter::linear, mip_filter::linear, address::repeat);
 
 static inline float3 cloudGrad3(int3 c, int period, uint salt) {
 	c = ((c % period) + period) % period;
@@ -284,12 +292,28 @@ static inline bool cloudBlockCell(float2 xz, constant CloudParams &c, texture2d<
 	return cloudBlockFilled(floor(xz / CLOUD_BLOCK), c, weather);
 }
 
+static inline float cloudSpreadDist(float distXZ, constant CloudParams &c) {
+	return c.dome.y > 0.0 ? c.dome.y * smoothstep(400.0, 1500.0, distXZ) : 0.0;
+}
 static inline float cloudSpread(float2 rel, constant CloudParams &c) {
-	return c.dome.y > 0.0 ? c.dome.y * smoothstep(400.0, 1500.0, length(rel)) : 0.0;
+	return cloudSpreadDist(length(rel), c);
 }
 static inline float cloudBaseH(float h, half4 w, float spread) {
 	float off = spread * float(w.a);
 	return off > 0.0 ? (h - off) / (1.0 - off) : h;
+}
+
+static inline float cloudFarK(float dist, constant CloudParams &c) {
+	return smoothstep(c.art3.x, c.art3.y, dist);
+}
+
+static inline float3 cloudDetailPos(float3 n3, constant CloudParams &c) {
+	float3 p = n3;
+	if (c.look2.y > 0.0) {
+		float3 q = n3 * c.look2.z;
+		p += c.look2.y * sin(float3(q.y * 1.31 + q.z * 0.73, q.z * 1.17 - q.x * 0.81, q.x * 1.23 + q.y * 0.67) + float3(0.0, 2.1, 4.2));
+	}
+	return p * (CLOUD_DETAIL_SCALE * c.art2.y * c.look2.x);
 }
 
 static float cloudDensity(float3 p, float y, int q, constant CloudParams &c, texture2d<half> weather, texture3d<half> noise,
@@ -298,8 +322,9 @@ static float cloudDensity(float3 p, float y, int q, constant CloudParams &c, tex
 	float h = (y - c.layer.x) / (c.layer.y - c.layer.x);
 	if (h <= 0.0 || h >= 1.0) return 0.0;
 	float2 xz = c.origin.xy + p.xz;
-	half4 w = weather.sample(cloudRep, (xz - c.shear.xy * h) * (1.0 / CLOUD_WEATHER_TILE), level(0.0));
-	float spread = cloudSpread(p.xz, c);
+	half4 w = weather.sample(cloudRep, (xz - c.shear.xy * h) * (c.art2.x / CLOUD_WEATHER_TILE), level(0.0));
+	float distXZ = length(p.xz);
+	float spread = cloudSpreadDist(distXZ, c);
 	h = cloudBaseH(h, w, spread);
 	if (h <= 0.0) return 0.0;
 	float cov = saturate(c.shape.x + (float(w.r) - 0.5) * 0.55);
@@ -312,56 +337,58 @@ static float cloudDensity(float3 p, float y, int q, constant CloudParams &c, tex
 	if (d <= 0.0) return 0.0;
 	if (q == 0) return saturate(d * 0.85);
 	float3 n3 = float3(xz.x + c.origin.z - c.origin.x, y, xz.y + c.origin.w - c.origin.y);
-	half4 n = cloudDev(c, CLOUD_DEV_OLD_MIP) ? noise.sample(cloudRep, n3 * CLOUD_NOISE_SCALE, level(lod))
-		: noise.sample(cloudRepMip, n3 * CLOUD_NOISE_SCALE, level(lod));
+	half4 n = cloudDev(c, CLOUD_DEV_OLD_MIP) ? noise.sample(cloudRep, n3 * (CLOUD_NOISE_SCALE * c.art2.y), level(lod))
+		: noise.sample(cloudRepMip, n3 * (CLOUD_NOISE_SCALE * c.art2.y), level(lod));
 	float wd = 1.0 - (float(n.g) * 0.75 + float(n.r) * 0.25);
 	float thin = saturate(1.0 - d);
 	thin = thin * (2.0 - thin);
 	d -= c.shape.w * 0.55 * wd * wd * thin;
 	if (q >= 2 && d > 0.0) {
-		half4 m = cloudDev(c, CLOUD_DEV_OLD_MIP) ? noise.sample(cloudRep, n3 * CLOUD_DETAIL_SCALE, level(lod + 1.0))
-			: noise.sample(cloudRepMip, n3 * CLOUD_DETAIL_SCALE, level(lod + 1.0));
+		half4 m = cloudDev(c, CLOUD_DEV_OLD_MIP) ? noise.sample(cloudRep, cloudDetailPos(n3, c), level(lod + c.look2.w))
+			: noise.sample(cloudRepMip, cloudDetailPos(n3, c), level(lod + c.look2.w));
 		float wd2 = 1.0 - (float(m.g) * 0.6 + float(m.b) * 0.4);
 		float fade = 0.6 + 0.2 * smoothstep(0.85, 1.0, 1.0 - h) - 0.35 * smoothstep(0.05, 0.5, h);
 		d -= 0.55 * c.misc.w * detail * wd2 * wd2 * thin * fade;
 	}
 	d *= 0.6 + 0.8 * float(n.r);
 	d = saturate(d);
-	d = 1.0 - pow(1.0 - d, mix(3.0, 7.0, h));
+	d = 1.0 - pow(1.0 - d, mix(3.0, 7.0, h) * mix(c.art2.z, 1.0, cloudFarK(distXZ, c)));
 	return d * (0.5 + 0.5 * smoothstep(0.0, 0.2, h));
 }
 
-static inline float cloudDensityMath(half4 w, half4 n, half4 m, float h, int q, constant CloudParams &c, float detail, float2 rel) {
+static inline float cloudDensityMath(half4 w, half4 n, half4 m, float h, int q, constant CloudParams &c, float detail, float distXZ) {
 	if (h <= 0.0 || h >= 1.0) return 0.0;
-	float spread = cloudSpread(rel, c);
+	float spread = cloudSpreadDist(distXZ, c);
 	h = cloudBaseH(h, w, spread);
 	if (h <= 0.0) return 0.0;
-	float cov = saturate(c.shape.x + (float(w.r) - 0.5) * 0.55);
-	float cell = float(w.g);
-	float core = saturate((cell - (1.0 - cov)) / max(cov, 0.08));
-	float topH = mix(0.38, 1.0, c.shape.y) * (0.45 + 0.55 * core);
-	float x = h / max(topH, 0.05);
-	float d = core - x * x * mix(0.9, 0.6, c.shape.y);
-	d *= smoothstep(0.0, 0.04 + 0.3 * spread, h);
-	if (d <= 0.0) return 0.0;
-	if (q == 0) return saturate(d * 0.85);
-	float wd = 1.0 - (float(n.g) * 0.75 + float(n.r) * 0.25);
-	float thin = saturate(1.0 - d);
-	thin = thin * (2.0 - thin);
-	d -= c.shape.w * 0.55 * wd * wd * thin;
-	if (q >= 2 && d > 0.0) {
-		float wd2 = 1.0 - (float(m.g) * 0.6 + float(m.b) * 0.4);
-		float fade = 0.6 + 0.2 * smoothstep(0.85, 1.0, 1.0 - h) - 0.35 * smoothstep(0.05, 0.5, h);
-		d -= 0.55 * c.misc.w * detail * wd2 * wd2 * thin * fade;
+	half hh = half(h);
+	half cov = saturate(half(c.shape.x) + (w.r - 0.5h) * 0.55h);
+	half core = saturate((w.g - (1.0h - cov)) / max(cov, 0.08h));
+	half sy = half(c.shape.y);
+	half topH = mix(0.38h, 1.0h, sy) * (0.45h + 0.55h * core);
+	half x = hh / max(topH, 0.05h);
+	half d = core - x * x * mix(0.9h, 0.6h, sy);
+	d *= smoothstep(0.0h, 0.04h + 0.3h * half(spread), hh);
+	if (d <= 0.0h) return 0.0;
+	if (q == 0) return float(saturate(d * 0.85h));
+	half wd = 1.0h - (n.g * 0.75h + n.r * 0.25h);
+	half thin = saturate(1.0h - d);
+	thin = thin * (2.0h - thin);
+	d -= half(c.shape.w * 0.55) * wd * wd * thin;
+	if (q >= 2 && d > 0.0h) {
+		half wd2 = 1.0h - (m.g * 0.6h + m.b * 0.4h);
+		half fade = 0.6h + 0.2h * smoothstep(0.85h, 1.0h, 1.0h - hh) - 0.35h * smoothstep(0.05h, 0.5h, hh);
+		d -= half(0.55 * c.misc.w * detail) * wd2 * wd2 * thin * fade;
 	}
-	d *= 0.6 + 0.8 * float(n.r);
+	d *= 0.6h + 0.8h * n.r;
 	d = saturate(d);
-	d = 1.0 - pow(1.0 - d, mix(3.0, 7.0, h));
-	return d * (0.5 + 0.5 * smoothstep(0.0, 0.2, h));
+	half edgeExp = mix(3.0h, 7.0h, hh) * half(mix(c.art2.z, 1.0, cloudFarK(distXZ, c)));
+	d = 1.0h - pow(max(1.0h - d, 1e-4h), edgeExp);
+	return float(d * (0.5h + 0.5h * smoothstep(0.0h, 0.2h, hh)));
 }
 
 static inline half4 cloudWeatherAt(float2 xz, float h, constant CloudParams &c, texture2d<half> weather) {
-	return weather.sample(cloudRep, (xz - c.shear.xy * h) * (1.0 / CLOUD_WEATHER_TILE), level(0.0));
+	return weather.sample(cloudRep, (xz - c.shear.xy * h) * (c.art2.x / CLOUD_WEATHER_TILE), level(0.0));
 }
 
 static inline float3 cloudNoisePos(float2 xz, float y, constant CloudParams &c) {
@@ -369,49 +396,69 @@ static inline float3 cloudNoisePos(float2 xz, float y, constant CloudParams &c) 
 }
 
 static inline float cloudDensityB(float3 p, float y, int q, constant CloudParams &c, texture2d<half> weather, texture3d<half> noise,
-                                  float detail, float lod) {
+                                  float detail, float lod, float distXZ) {
 	float h = (y - c.layer.x) / (c.layer.y - c.layer.x);
+	if (h <= 0.0 || h >= 1.0) return 0.0;
 	float2 xz = c.origin.xy + p.xz;
 	float3 n3 = cloudNoisePos(xz, y, c);
 	half4 w = cloudWeatherAt(xz, h, c, weather);
-	half4 n = noise.sample(cloudRepMip, n3 * CLOUD_NOISE_SCALE, level(lod));
-	half4 m = q >= 2 ? noise.sample(cloudRepMip, n3 * CLOUD_DETAIL_SCALE, level(lod + 1.0)) : half4(0.0h);
-	return cloudDensityMath(w, n, m, h, q, c, detail, p.xz);
+	half4 n = noise.sample(cloudRepMip, n3 * (CLOUD_NOISE_SCALE * c.art2.y), level(lod));
+	half4 m = q >= 2 ? noise.sample(cloudRepMip, cloudDetailPos(n3, c), level(lod + c.look2.w)) : half4(0.0h);
+	return cloudDensityMath(w, n, m, h, q, c, detail, distXZ);
 }
 
 static float cloudLightDepthB(float3 p, float y, float jitter, int steps, constant CloudParams &c, texture2d<half> weather,
-                              texture3d<half> noise, float lod, float3 pUp, float yUp, thread float &dUp) {
-	float3 L = c.lightDir.xyz;
+                              texture3d<half> noise, float lod, float3 pUp, float yUp, bool hasLight, thread float &dUp) {
 	float inv = 1.0 / (c.layer.y - c.layer.x);
+	float hUp = (yUp - c.layer.x) * inv;
+	bool inUp = hUp > 0.0 && hUp < 1.0;
+	float2 xzUp = c.origin.xy + pUp.xz;
+	float wk = c.art2.x / CLOUD_WEATHER_TILE;
+	if (!hasLight) {
+		if (!inUp) { dUp = 0.0; return 0.0; }
+		half4 wUp = c.hz.z > 0.0 ? weather.sample(cloudRepMipL, (xzUp - c.shear.xy * hUp) * wk, level(c.hz.z)) : cloudWeatherAt(xzUp, hUp, c, weather);
+		dUp = cloudDensityMath(wUp, wUp, wUp, hUp, 0, c, 1.0, length(pUp.xz));
+		return 0.0;
+	}
+	float3 L = c.lightDir.xyz;
 	float s = 0.0, stp = c.misc.y > 0.0 ? c.misc.y : 4.0;
 	float grow = steps <= 3 ? 3.5 : steps == 4 ? 2.6 : 2.0;
 	float hs[4], len[4];
 	float2 xz[4], rl[4];
 	float yq[4];
+	bool inL[4];
 	for (int i = 0; i < 4; i++) {
 		float m = s + stp * (0.5 + 0.5 * (jitter - 0.5));
 		float3 q = p + L * m;
 		yq[i] = y + L.y * m;
 		hs[i] = (yq[i] - c.layer.x) * inv;
+		inL[i] = (i < steps) && (hs[i] > 0.0 && hs[i] < 1.0);
 		rl[i] = q.xz;
 		xz[i] = c.origin.xy + q.xz;
 		len[i] = stp;
 		s += stp;
 		stp *= grow;
 	}
-	float hUp = (yUp - c.layer.x) * inv;
-	float2 xzUp = c.origin.xy + pUp.xz;
-	half4 w0 = cloudWeatherAt(xz[0], hs[0], c, weather), w1 = cloudWeatherAt(xz[1], hs[1], c, weather);
-	half4 w2 = steps > 2 ? cloudWeatherAt(xz[2], hs[2], c, weather) : half4(0.0h);
-	half4 w3 = steps > 3 ? cloudWeatherAt(xz[3], hs[3], c, weather) : half4(0.0h);
-	half4 wUp = cloudWeatherAt(xzUp, hUp, c, weather);
-	half4 n0 = noise.sample(cloudRepMip, cloudNoisePos(xz[0], yq[0], c) * CLOUD_NOISE_SCALE, level(lod));
-	half4 n1 = noise.sample(cloudRepMip, cloudNoisePos(xz[1], yq[1], c) * CLOUD_NOISE_SCALE, level(lod + 1.0));
-	float tau = cloudDensityMath(w0, n0, n0, hs[0], 1, c, 1.0, rl[0]) * len[0];
-	if (steps > 1) tau += cloudDensityMath(w1, n1, n1, hs[1], 1, c, 1.0, rl[1]) * len[1];
-	if (steps > 2) tau += cloudDensityMath(w2, w2, w2, hs[2], 0, c, 1.0, rl[2]) * len[2];
-	if (steps > 3) tau += cloudDensityMath(w3, w3, w3, hs[3], 0, c, 1.0, rl[3]) * len[3];
-	dUp = cloudDensityMath(wUp, wUp, wUp, hUp, 0, c, 1.0, pUp.xz);
+	half4 w0 = inL[0] ? cloudWeatherAt(xz[0], hs[0], c, weather) : half4(0.0h);
+	half4 w1 = inL[1] ? cloudWeatherAt(xz[1], hs[1], c, weather) : half4(0.0h);
+	half4 w2, w3, wUp;
+	if (c.hz.z > 0.0) {
+		w2 = inL[2] ? weather.sample(cloudRepMipL, (xz[2] - c.shear.xy * hs[2]) * wk, level(c.hz.z)) : half4(0.0h);
+		w3 = inL[3] ? weather.sample(cloudRepMipL, (xz[3] - c.shear.xy * hs[3]) * wk, level(c.hz.z + 1.0)) : half4(0.0h);
+		wUp = inUp ? weather.sample(cloudRepMipL, (xzUp - c.shear.xy * hUp) * wk, level(c.hz.z)) : half4(0.0h);
+	} else {
+		w2 = inL[2] ? cloudWeatherAt(xz[2], hs[2], c, weather) : half4(0.0h);
+		w3 = inL[3] ? cloudWeatherAt(xz[3], hs[3], c, weather) : half4(0.0h);
+		wUp = inUp ? cloudWeatherAt(xzUp, hUp, c, weather) : half4(0.0h);
+	}
+	half4 n0 = inL[0] ? noise.sample(cloudRepMip, cloudNoisePos(xz[0], yq[0], c) * (CLOUD_NOISE_SCALE * c.art2.y), level(lod)) : half4(0.0h);
+	half4 n1 = inL[1] ? noise.sample(cloudRepMip, cloudNoisePos(xz[1], yq[1], c) * (CLOUD_NOISE_SCALE * c.art2.y), level(lod + 1.0)) : half4(0.0h);
+	float tau = inL[0] ? cloudDensityMath(w0, n0, n0, hs[0], 1, c, 1.0, length(rl[0])) * len[0] : 0.0;
+	if (inL[1]) tau += cloudDensityMath(w1, n1, n1, hs[1], 1, c, 1.0, length(rl[1])) * len[1];
+	float farK = c.hz.z > 0.0 ? c.hz.w : 1.0;
+	if (inL[2]) tau += cloudDensityMath(w2, w2, w2, hs[2], 0, c, 1.0, length(rl[2])) * (len[2] * farK);
+	if (inL[3]) tau += cloudDensityMath(w3, w3, w3, hs[3], 0, c, 1.0, length(rl[3])) * (len[3] * farK);
+	dUp = inUp ? cloudDensityMath(wUp, wUp, wUp, hUp, 0, c, 1.0, length(pUp.xz)) : 0.0;
 	return tau * c.shape.z;
 }
 
@@ -448,46 +495,78 @@ struct CloudResult {
 };
 
 static inline float3 cloudSampleLight(float tauL, float dUp, float d, float st, float h, float y, float mu, float pw, float ph0, float ph1,
-                                      float ph2, float ph3, constant CloudParams &c) {
+                                      float ph2, float ph3, bool hasLight, constant CloudParams &c) {
 	float sigma = c.shape.z;
 	float above = c.layer.y - y;
-	float tauUp = (dUp * 0.7 + d * 0.3) * sigma * above * c.art.z;
-	float tauDown = d * sigma * (y - c.layer.x) * c.art.z * 0.75;
-	float a1 = c.art.x, b1 = c.art.y;
-	float ms = exp(-tauL) * ph0 + a1 * exp(-b1 * tauL) * ph1 + a1 * a1 * exp(-b1 * b1 * tauL) * ph2
-		+ a1 * a1 * a1 * exp(-b1 * b1 * b1 * tauL) * ph3;
-	float powder = 1.0 - pw * exp(-st * 28.0);
-	ms *= mix(powder, 1.0, saturate(mu * 1.5));
-	float3 direct = c.light.rgb * ms;
-	float3 amb = (c.ambTop.rgb * exp(-tauUp) * (0.55 + 0.45 * h) + c.ambBottom.rgb * exp(-tauDown)) * c.ambBottom.w;
+	half tauUp = half((dUp * 0.7 + d * 0.3) * sigma * above * c.art.z);
+	half tauDown = half(d * sigma * (y - c.layer.x) * c.art.z * 0.75);
+	half eDown = exp(-tauDown);
+	half eU0 = exp(-tauUp);
+	half tauLh = half(tauL);
+	half eL0 = hasLight ? exp(-tauLh) : 0.0h;
+	float3 direct = float3(0.0), amb = float3(0.0);
+	if (c.art2.w < 0.999) {
+		if (hasLight) {
+			half a1 = half(c.art.x), b1 = half(c.art.y);
+			half a2 = a1 * a1, b2 = b1 * b1;
+			half ms = eL0 * half(ph0) + a1 * exp(-b1 * tauLh) * half(ph1) + a2 * exp(-b2 * tauLh) * half(ph2)
+				+ (a2 * a1) * exp(-(b2 * b1) * tauLh) * half(ph3);
+			half powder = 1.0h - half(pw) * exp(-half(st) * 28.0h);
+			ms *= mix(powder, 1.0h, half(saturate(mu * 1.5)));
+			direct = c.light.rgb * float(ms);
+		}
+		amb = (c.ambTop.rgb * float(eU0) * (0.55 + 0.45 * h) + c.ambBottom.rgb * float(eDown)) * c.ambBottom.w;
+	}
+	if (c.art2.w > 0.0) {
+		half m01 = half(mu * 0.5 + 0.5);
+		half P = 3.14159265h * half(d) / (half(d) + 0.15h);
+		P = mix(P, 1.0h, 0.8h * m01 * m01);
+		half grow = 0.55h * mix(0.75h, 1.0h, m01);
+		half dP = hasLight ? eL0 * half(ph0) : 0.0h;
+		half aP = eU0;
+		half sc = grow * P;
+		P = mix(P, sqrt(P), 0.5h);
+		if (hasLight) dP += sc * exp(-0.4h * tauLh) * half(ph1);
+		aP += sc * exp(-0.4h * tauUp);
+		sc *= grow * P;
+		P = mix(P, sqrt(P), 0.5h);
+		if (hasLight) dP += sc * exp(-0.16h * tauLh) * half(ph2);
+		aP += sc * exp(-0.16h * tauUp);
+		sc *= grow * P;
+		if (hasLight) dP += sc * exp(-0.064h * tauLh) * half(ph3);
+		aP += sc * exp(-0.064h * tauUp);
+		float3 dPh = hasLight ? c.light.rgb * (float(dP) * 0.5) : float3(0.0);
+		float3 aPh = (c.ambTop.rgb * float(aP) * (0.55 + 0.45 * h) * 0.5 + c.ambBottom.rgb * float(eDown)) * c.ambBottom.w;
+		direct = c.art2.w >= 0.999 ? dPh : mix(direct, dPh, c.art2.w);
+		amb = c.art2.w >= 0.999 ? aPh : mix(amb, aPh, c.art2.w);
+	}
 	return direct + amb;
 }
 
-static CloudResult cloudMarch(float3 dir, int steps, int lsteps, int q, float jitter, constant CloudParams &c, texture2d<half> weather,
-                              texture3d<half> noise, float foot) {
+static CloudResult cloudMarch(float3 dir, CloudRay r, bool hasSeg, float t0, float t1, float mu, float ph0, float ph1, float ph2, float ph3,
+                              bool hasLight, int steps, int lsteps, int q, float jitter, constant CloudParams &c, texture2d<half> weather,
+                              texture3d<half> noise, float foot, float dtMaxOverride = 0.0) {
 	CloudResult o;
 	o.S = 0.0;
 	o.T = 1.0;
 	o.dist = -1.0;
-	CloudRay r = cloudRay(dir, c);
-	float t0, t1;
-	if (!cloudSegment(r, c.layer.x, c.layer.y, c.misc.z, c.march.z, t0, t1)) return o;
+	if (!hasSeg) return o;
 	bool inside = t0 < 1.0;
 	if (inside) t1 = min(t1, 1500.0);
 	float len = t1 - t0;
-	int n = clamp(int(max(float(steps) * saturate(len / 600.0), len / 48.0) + 0.999), max(steps / 2, 4), 3 * steps);
+	float dtMax = dtMaxOverride > 0.0 ? dtMaxOverride : (c.art3.w > 0.0 ? c.art3.w : 48.0);
+	int n = clamp(int(max(float(steps) * saturate(len / 600.0), len / dtMax) + 0.999), max(steps / 2, 4), 3 * steps);
 	float dt = len / float(n);
 	float detail = saturate((26.0 - dt) / 14.0);
 	if (detail <= 0.0) q = min(q, 1);
 	float sigma = c.shape.z;
 	float albedo = c.ambTop.w;
-	float3 L = c.lightDir.xyz;
-	float mu = dot(dir, L);
 	float pw = c.look.x;
-	float ph0 = cloudPhase(mu, 1.0, c), ph1 = cloudPhase(mu, 0.5, c), ph2 = cloudPhase(mu, 0.25, c), ph3 = cloudPhase(mu, 0.125, c);
+	float horiz = length(dir.xz);
 	float3 Sacc = 0.0;
 	float T = 1.0, dsum = 0.0, wsum = 0.0;
 	float thick = c.layer.y - c.layer.x;
+	float invThick = 1.0 / thick;
 	bool fine = false;
 	int miss = 0;
 	bool light2 = cloudMode(c, CLOUD_MODE_LIGHT2), haveL = false, odd = false;
@@ -499,68 +578,70 @@ static CloudResult cloudMarch(float3 dir, int steps, int lsteps, int q, float ji
 	bool pair = cloudMode(c, CLOUD_MODE_PAIR) && !inside;
 	for (int i = 0; i < budget && t < t1; i++) {
 		if (inside) dtl = dt * clamp((t + 24.0) / 400.0, 0.08, 1.0);
+		float stepDt = inside ? dtl : dtl * (1.0 + smoothstep(2500.0, 6000.0, t));
 		float3 p = dir * t;
 		float y = cloudAltitude(r, t);
+		float distXZ = t * horiz;
 		if (!fine && pair) {
-			float tB = t + 2.0 * dtl;
+			float tB = t + 2.0 * stepDt;
 			float3 pB = dir * tB;
 			float yB = cloudAltitude(r, tB);
-			float inv = 1.0 / (c.layer.y - c.layer.x);
-			float hA = (y - c.layer.x) * inv, hB = (yB - c.layer.x) * inv;
+			float hA = (y - c.layer.x) * invThick, hB = (yB - c.layer.x) * invThick;
 			half4 wA = cloudWeatherAt(c.origin.xy + p.xz, hA, c, weather), wB = cloudWeatherAt(c.origin.xy + pB.xz, hB, c, weather);
 			bool useB = i + 1 < budget && tB < t1;
-			if (cloudDensityMath(wA, wA, wA, hA, 0, c, 1.0, p.xz) > 0.0) {
+			if (cloudDensityMath(wA, wA, wA, hA, 0, c, 1.0, distXZ) > 0.0) {
 				fine = true;
 				miss = 0;
-				t = max(t - dtl, t0 + jitter * dtl);
+				t = max(t - stepDt, t0 + jitter * dtl);
 				continue;
 			}
 			t = tB;
 			if (!useB) continue;
 			i++;
-			if (cloudDensityMath(wB, wB, wB, hB, 0, c, 1.0, pB.xz) > 0.0) {
+			if (cloudDensityMath(wB, wB, wB, hB, 0, c, 1.0, tB * horiz) > 0.0) {
 				fine = true;
 				miss = 0;
-				t = max(tB - dtl, t0 + jitter * dtl);
+				t = max(tB - stepDt, t0 + jitter * dtl);
 				continue;
 			}
-			t = tB + 2.0 * dtl;
+			t = tB + 2.0 * stepDt;
 			continue;
 		}
 		if (!fine) {
 			if (cloudDensity(p, y, 0, c, weather, noise) <= 0.0) {
-				t += 2.0 * dtl;
+				t += 2.0 * stepDt;
 				continue;
 			}
 			fine = true;
 			miss = 0;
-			t = max(t - dtl, t0 + jitter * dtl);
+			t = max(t - stepDt, t0 + jitter * dtl);
 			continue;
 		}
-		float lod = cloudDev(c, CLOUD_DEV_OLD_MIP) ? max(log2(max(t * foot, 1e-3) / CLOUD_NOISE_TEXEL), 0.0)
-			: max(log2(max(t * foot, 1e-3) / CLOUD_NOISE_TEXEL), 0.0) + fract(jitter * 3.17 + float(i) * 0.7548777) - 0.5;
+		float lod = cloudDev(c, CLOUD_DEV_OLD_MIP) ? max(log2(max(t * foot * c.art2.y, 1e-3) / CLOUD_NOISE_TEXEL), 0.0)
+			: max(log2(max(t * foot * c.art2.y, 1e-3) / CLOUD_NOISE_TEXEL), 0.0) + fract(jitter * 3.17 + float(i) * 0.7548777) - 0.5;
 		float above = c.layer.y - y;
 		bool needL = !(light2 && haveL && !odd);
+		bool preL = batch && needL && miss == 0 && haveL;
 		float d, tauL = 0.0, dUp = 0.0;
-		if (batch && needL) {
-			d = cloudDensityB(p, y, T > 0.25 ? q : 1, c, weather, noise, detail, lod);
+		if (preL) {
+			d = cloudDensityB(p, y, T > 0.25 ? q : 1, c, weather, noise, detail, lod, distXZ);
 			tauL = cloudLightDepthB(p, y, fract(jitter + float(i) * 0.618034), lsteps, c, weather, noise, lod, p + float3(0.0, above * 0.4, 0.0),
-				y + above * 0.4, dUp);
+				y + above * 0.4, hasLight, dUp);
 		} else if (batch) {
-			d = cloudDensityB(p, y, T > 0.25 ? q : 1, c, weather, noise, detail, lod);
+			d = cloudDensityB(p, y, T > 0.25 ? q : 1, c, weather, noise, detail, lod, distXZ);
 		} else {
 			d = cloudDensity(p, y, T > 0.25 ? q : 1, c, weather, noise, detail, lod);
 		}
 		if (d <= 0.002) {
 			if (++miss >= 4) fine = false;
-			t += dtl;
+			t += stepDt;
 			continue;
 		}
 		miss = 0;
-		float st = d * sigma;
-		float ds = clamp(c.shear.z / max(st, 1e-4), dtl * c.shear.w, dtl);
+		float st = d * sigma * mix(1.0, c.art3.z, cloudFarK(t, c));
+		float ds = clamp(c.shear.z / max(st, 1e-4), stepDt * c.shear.w, stepDt);
 		float stepT = exp(-st * ds);
-		float h = saturate((y - c.layer.x) / thick);
+		float h = saturate((y - c.layer.x) * invThick);
 		float wseg = T * (1.0 - stepT);
 		dsum += t * wseg;
 		wsum += wseg;
@@ -572,30 +653,33 @@ static CloudResult cloudMarch(float3 dir, int steps, int lsteps, int q, float ji
 			pst = st;
 			ph = h;
 			py = y;
-			if (T < 0.02) break;
+			if (T < 0.03) break;
 			t += ds;
 			continue;
 		}
-		if (!batch) {
-			tauL = cloudLightDepth(p, y, fract(jitter + float(i) * 0.618034), lsteps, c, weather, noise, lod);
-			dUp = cloudDensity(p + float3(0.0, above * 0.4, 0.0), y + above * 0.4, 0, c, weather, noise);
+		if (!preL) {
+			if (batch) {
+				tauL = cloudLightDepthB(p, y, fract(jitter + float(i) * 0.618034), lsteps, c, weather, noise, lod, p + float3(0.0, above * 0.4, 0.0),
+					y + above * 0.4, hasLight, dUp);
+			} else {
+				tauL = hasLight ? cloudLightDepth(p, y, fract(jitter + float(i) * 0.618034), lsteps, c, weather, noise, lod) : 0.0;
+				dUp = cloudDensity(p + float3(0.0, above * 0.4, 0.0), y + above * 0.4, 0, c, weather, noise);
+			}
 		}
 		if (odd) {
-			Sacc += (albedo * pst * cloudSampleLight(0.5 * (lastTauL + tauL), 0.5 * (lastUp + dUp), pd, pst, ph, py, mu, pw, ph0, ph1, ph2, ph3, c))
-				* (pw0 / max(pst, 1e-6));
+			Sacc += cloudSampleLight(0.5 * (lastTauL + tauL), 0.5 * (lastUp + dUp), pd, pst, ph, py, mu, pw, ph0, ph1, ph2, ph3, hasLight, c) * pw0;
 			odd = false;
 		}
 		lastTauL = tauL;
 		lastUp = dUp;
 		haveL = true;
-		float3 Sstep = albedo * st * cloudSampleLight(tauL, dUp, d, st, h, y, mu, pw, ph0, ph1, ph2, ph3, c);
-		Sacc += Sstep * (wseg / max(st, 1e-6));
-		if (T < 0.02) break;
+		Sacc += cloudSampleLight(tauL, dUp, d, st, h, y, mu, pw, ph0, ph1, ph2, ph3, hasLight, c) * wseg;
+		if (T < 0.03) break;
 		t += ds;
 	}
-	if (odd) Sacc += (albedo * pst * cloudSampleLight(lastTauL, lastUp, pd, pst, ph, py, mu, pw, ph0, ph1, ph2, ph3, c)) * (pw0 / max(pst, 1e-6));
-	o.S = Sacc;
-	o.T = saturate((T - 0.02) / 0.98);
+	if (odd) Sacc += cloudSampleLight(lastTauL, lastUp, pd, pst, ph, py, mu, pw, ph0, ph1, ph2, ph3, hasLight, c) * pw0;
+	o.S = Sacc * albedo;
+	o.T = saturate((T - 0.03) / 0.97);
 	o.dist = wsum > 1e-5 ? dsum / wsum : t0;
 	return o;
 }
@@ -686,6 +770,110 @@ static inline CloudResult cloudCirrusEnd(CloudCirrusPre pre, float3 dir, constan
 	return o;
 }
 
+// ---- (2026-11) the altocumulus: a thin layer of small puffs well above the cumulus (alto.*) --------------------------------
+// Portions adapted from Photon Shaders by Benjamin Stott ("sixthsurge"), MIT License, commit 26c2906e (full text:
+// LICENSES/MIT-Photon.txt), include/sky/clouds/altocumulus.glsl: the layer's density (a broad coverage, the puffs where a finer noise
+// passes 1 - coverage, the egg-shaped altitude carve, the Worley erosion damped in the puffs' dense cores, the edges hardening toward
+// the top over a wispy base) and its march (few primary steps, more toward the horizon, a short light march). Ours: blocks, the noise
+// from our weather map and 3D noise, the cirrus's frame and wind, two light samples on the puffs' 2D shape, our phase and ambient.
+#define CLOUD_ALTO_NOISE (200.0 / 16384.0)
+
+static inline float2 cloudAltoPos(float2 rel, constant CloudParams &c) {
+	float2 wd = c.windDir.xy, wn = float2(-wd.y, wd.x);
+	return c.cirrus.zw + float2(dot(rel, wd), dot(rel, wn));
+}
+
+static inline float cloudAltoCover(float2 s, constant CloudParams &c, texture2d<half> weather) {
+	half4 w = weather.sample(cloudRep, s * (0.5 / CLOUD_WEATHER_TILE) + float2(0.37, 0.61), level(0.0));
+	return saturate(c.alto.x * c.alto2.w * smoothstep(0.3, 0.8, float(w.b)));
+}
+
+static inline float cloudAltoShape(half g, half a, float rows, float h, float cov) {
+	if (h <= 0.0 || h >= 1.0) return 0.0;
+	cov *= rows;
+	float d = saturate((float(g) * 0.7 + float(a) * 0.3 - (1.0 - cov)) / max(cov, 1e-3));
+	d -= smoothstep(0.2, 1.0, h) * 0.6;
+	return d * smoothstep(0.0, 0.2, h);
+}
+
+static inline half4 cloudAltoFetch(float2 s, float freq, float2 off, texture2d<half> weather) {
+	return weather.sample(cloudRep, s * (freq / CLOUD_WEATHER_TILE) + off, level(0.0));
+}
+
+static inline float cloudAltoRows(half rb, constant CloudParams &c) {
+	return mix(1.0, saturate(smoothstep(0.3, 0.7, float(rb)) * 1.6), c.alto2.z);
+}
+
+static inline float cloudAltoFinish(float d, half4 n, float h, float soft) {
+	float wd = 1.0 - float(n.g);
+	float thin = saturate(1.0 - d);
+	d = max(d - 0.66 * soft * wd * wd * thin * (2.0 - thin), 0.0);
+	d = 1.0 - pow(1.0 - d, mix(3.0, 8.0, h) * soft);
+	return d * (0.1 + 0.9 * smoothstep(0.2, 0.7, h));
+}
+
+static CloudResult cloudAlto(float3 dir, CloudRay r, bool hasSeg, float t0, float t1, float mu, float ph0, float ph1, float ph2, bool hasLight,
+                             float jitter, constant CloudParams &c, texture2d<half> weather, texture3d<half> noise, float foot) {
+	CloudResult o;
+	o.S = 0.0;
+	o.T = 1.0;
+	o.dist = -1.0;
+	if (!hasSeg) return o;
+	float yb = c.alto.y, thick = c.alto.z;
+	float cov = cloudAltoCover(cloudAltoPos(dir.xz * (0.5 * (t0 + t1)), c), c, weather);
+	if (cov <= 0.01) return o;
+	int n = int(mix(8.0, 4.0, saturate(abs(dir.y) * 2.0)) + 0.5);
+	float dt = (t1 - t0) / float(n);
+	float3 L = c.lightDir.xyz;
+	float sigma = c.alto.w, albedo = c.ambTop.w;
+	half a1 = half(c.art.x), b1 = half(c.art.y);
+	const float LS = 10.0;
+	float2 sL = float2(dot(L.xz, c.windDir.xy), dot(L.xz, float2(-c.windDir.y, c.windDir.x))) * LS;
+	float hL = L.y * LS / thick;
+	const float2 OFF_G = float2(0.13, 0.29), OFF_A = float2(0.71, 0.43), OFF_R = float2(0.23, 0.87);
+	float freq = c.alto2.x, soft = c.alto2.y;
+	half powderMix = half(saturate(mu * 1.5));
+	float3 S = 0.0;
+	float T = 1.0, dsum = 0.0, wsum = 0.0;
+	for (int i = 0; i < n; i++) {
+		float t = t0 + (float(i) + jitter) * dt;
+		float y = cloudAltitude(r, t);
+		float h = (y - yb) / thick;
+		float2 s = cloudAltoPos(dir.xz * t, c);
+		half4 w = cloudAltoFetch(s, freq, OFF_G, weather), w2 = cloudAltoFetch(s, 1.5, OFF_A, weather);
+		half4 wr = weather.sample(cloudRep, s * float2(6.0 / CLOUD_WEATHER_TILE, 1.5 / CLOUD_WEATHER_TILE) + OFF_R, level(0.0));
+		float rows = cloudAltoRows(wr.b, c);
+		float d = cloudAltoShape(w.g, w2.a, rows, h, cov);
+		if (d <= 0.0) continue;
+		float lod = max(log2(max(t * foot, 1e-3) * (64.0 / 81.92)), 0.0);
+		half4 n3 = noise.sample(cloudRepMip, float3(s.x, y, s.y) * CLOUD_ALTO_NOISE, level(lod));
+		half4 wl = hasLight ? cloudAltoFetch(s + sL, freq, OFF_G, weather) : half4(0.0h);
+		d = cloudAltoFinish(d, n3, h, soft);
+		if (d <= 0.002) continue;
+		float st = d * sigma;
+		float stepT = exp(-st * dt);
+		float3 direct = float3(0.0);
+		if (hasLight) {
+			half tauL = half(sigma * (max(cloudAltoShape(wl.g, w2.a, rows, h + hL, cov), 0.0) * LS + d * 2.0));
+			half ms = exp(-tauL) * half(ph0) + a1 * exp(-b1 * tauL) * half(ph1) + (a1 * a1) * exp(-(b1 * b1) * tauL) * half(ph2);
+			ms *= mix(1.0h - half(c.look.x * min(soft, 1.0)) * exp(-half(d) * 6.0h), 1.0h, powderMix);
+			direct = c.light.rgb * float(ms);
+		}
+		half tauUp = half(d * sigma * (1.0 - h) * thick * c.art.z);
+		float3 amb = (c.ambTop.rgb * (0.6 + 0.4 * h) * float(exp(-tauUp)) + c.ambBottom.rgb * 0.5) * c.ambBottom.w;
+		float wseg = T * (1.0 - stepT);
+		S += (direct + amb) * wseg;
+		dsum += t * wseg;
+		wsum += wseg;
+		T *= stepT;
+		if (T < 0.03) break;
+	}
+	o.S = S * albedo;
+	o.T = T;
+	o.dist = wsum > 1e-5 ? dsum / wsum : -1.0;
+	return o;
+}
+
 static CloudResult cloudBlocky(float3 dir, constant CloudParams &c, texture2d<half> weather) {
 	CloudResult o;
 	o.S = 0.0;
@@ -771,33 +959,75 @@ static inline float cloudHorizonFade(float3 dir, constant CloudParams &c) {
 	return mix(smoothstep(0.0, 0.9, k), 1.0, smoothstep(c.layer.x - 24.0, c.layer.x, c.layer.z));
 }
 
+static inline bool cloudRayMissesAll(float3 dir, constant CloudParams &c, float margin = 0.0) {
+	if (c.layer.z >= c.layer.x) return false;
+	float dy = dir.y + margin;
+	if (dy >= 0.0) return false;
+	if (cloudStyle(c) > 0.5) return true;
+	float clear = c.layer.z - c.misc.z;
+	if (clear > 0.0) return dy * dy >= 4.0 * c.layer.w * clear;
+	float maxT = c.march.z * 1.6;
+	return c.layer.z + dy * maxT + c.layer.w * maxT * maxT < c.layer.x;
+}
+
 static CloudResult cloudSky(float3 dir, int steps, int lsteps, int q, float jitter, constant ShadeFrame &f, constant CloudParams &c,
-                            texture2d<half> weather, texture3d<half> noise, texture2d<half> lut, sampler lutS, float foot) {
-	CloudResult ci, cu;
+                            texture2d<half> weather, texture3d<half> noise, texture2d<half> lut, sampler lutS, float foot,
+                            bool allowAlto, float domeDtMax, thread float &fallbackDist) {
+	CloudResult ci, cu, al;
+	ci.S = 0.0; ci.T = 1.0; ci.dist = -1.0;
+	al.S = 0.0; al.T = 1.0; al.dist = -1.0;
+	CloudRay rs = cloudRay(dir, c);
+	float cu0 = 0.0, cu1 = 0.0;
+	bool hitCu = cloudStyle(c) < 0.5 && cloudSegment(rs, c.layer.x, c.layer.y, c.misc.z, c.march.z, cu0, cu1);
+	fallbackDist = hitCu ? 0.5 * (cu0 + cu1) : c.march.z;
+	float al0 = 0.0, al1 = 0.0;
+	bool wantAlto = allowAlto && cloudStyle(c) < 0.5 && c.alto.x > 0.001;
+	bool hitAl = wantAlto && cloudSegment(rs, c.alto.y, c.alto.y + c.alto.z, c.misc.z, min(c.march.z, 9000.0), al0, al1);
+	bool aboveAlto = c.layer.z > c.alto.y + 0.5 * c.alto.z;
 	bool batch = cloudMode(c, CLOUD_MODE_BATCH);
+	float mu = dot(dir, c.lightDir.xyz);
+	bool hasLight = max(c.light.r, max(c.light.g, c.light.b)) >= 1e-5;
+	float ph0 = 0.0, ph1 = 0.0, ph2 = 0.0, ph3 = 0.0;
+	if (hasLight && (hitCu || hitAl)) {
+		ph0 = cloudPhase(mu, 1.0, c);
+		ph1 = cloudPhase(mu, 0.5, c);
+		ph2 = cloudPhase(mu, 0.25, c);
+		ph3 = cloudPhase(mu, 0.125, c);
+	}
 	float3 skyPre = 0.0;
 	if (batch) {
 		CloudCirrusPre pre = cloudCirrusBegin(dir, c, weather);
-		CloudRay rs = cloudRay(dir, c);
-		float s0, s1;
-		if (cloudStyle(c) > 0.5 || pre.t > 0.0 || cloudDev(c, CLOUD_DEV_OLD_MARCH) || cloudSegment(rs, c.layer.x, c.layer.y, c.misc.z, c.march.z, s0, s1))
+		if (cloudStyle(c) > 0.5 || pre.t > 0.0 || cloudDev(c, CLOUD_DEV_OLD_MARCH) || hitCu || hitAl)
 			skyPre = shadeSkyLookup(dir, lut, lutS, f);
-		cu = cloudStyle(c) > 0.5 ? cloudBlocky(dir, c, weather) : cloudMarch(dir, steps, lsteps, q, jitter, c, weather, noise, foot);
-		ci = cloudCirrusEnd(pre, dir, c, weather);
+		cu = cloudStyle(c) > 0.5 ? cloudBlocky(dir, c, weather)
+			: cloudMarch(dir, rs, hitCu, cu0, cu1, mu, ph0, ph1, ph2, ph3, hasLight, steps, lsteps, q, jitter, c, weather, noise, foot, domeDtMax);
+		if (hitAl && (aboveAlto || cu.T > 0.015))
+			al = cloudAlto(dir, rs, hitAl, al0, al1, mu, ph0, ph1, ph2, hasLight, fract(jitter + 0.381966), c, weather, noise, foot);
+		if (cu.T * al.T > 0.015) ci = cloudCirrusEnd(pre, dir, c, weather);
 	} else {
-		cu = cloudStyle(c) > 0.5 ? cloudBlocky(dir, c, weather) : cloudMarch(dir, steps, lsteps, q, jitter, c, weather, noise, foot);
-		ci = cloudCirrus(dir, c, weather);
+		cu = cloudStyle(c) > 0.5 ? cloudBlocky(dir, c, weather)
+			: cloudMarch(dir, rs, hitCu, cu0, cu1, mu, ph0, ph1, ph2, ph3, hasLight, steps, lsteps, q, jitter, c, weather, noise, foot, domeDtMax);
+		if (hitAl && (aboveAlto || cu.T > 0.015))
+			al = cloudAlto(dir, rs, hitAl, al0, al1, mu, ph0, ph1, ph2, hasLight, fract(jitter + 0.381966), c, weather, noise, foot);
+		if (cu.T * al.T > 0.015) ci = cloudCirrus(dir, c, weather);
 	}
-	if (cu.dist >= 0.0 || ci.dist >= 0.0 || cloudDev(c, CLOUD_DEV_OLD_MARCH)) {
+	if (cu.dist >= 0.0 || ci.dist >= 0.0 || al.dist >= 0.0 || cloudDev(c, CLOUD_DEV_OLD_MARCH)) {
 		float3 sky = batch ? skyPre : shadeSkyLookup(dir, lut, lutS, f);
 		float hf = cloudHorizonFade(dir, c);
+		if (c.hz.x > 0.0) hf *= mix(1.0, smoothstep(-0.5 * c.hz.y, c.hz.y, dir.y), c.hz.x);
 		cu = cloudAerial(cu, sky, hf, c);
 		ci = cloudAerial(ci, sky, hf, c);
+		al = cloudAerial(al, sky, hf, c);
 	}
 	CloudResult o;
-	o.S = cu.S + cu.T * ci.S;
-	o.T = cu.T * ci.T;
-	o.dist = cu.dist >= 0.0 ? cu.dist : ci.dist;
+	float3 back = al.S + al.T * ci.S;
+	if (aboveAlto) {
+		o.S = al.S + al.T * (cu.S + cu.T * ci.S);
+	} else {
+		o.S = cu.S + cu.T * back;
+	}
+	o.T = cu.T * al.T * ci.T;
+	o.dist = cu.dist >= 0.0 ? cu.dist : al.dist >= 0.0 ? al.dist : ci.dist;
 	float fade = c.look.w;
 	o.S *= fade;
 	o.T = mix(1.0, o.T, fade);
@@ -828,41 +1058,42 @@ fragment CloudMarchOut cloud_march(CloudVsOut in [[stage_in]], constant ShadeFra
 	float2 hp = min(floor(in.position.xy) * n + c.frame.xy, c.size.xy - 1.0);
 	float2 uv = (hp + 0.5) / c.size.xy;
 	float3 dir = cloudDirection(uv, c);
+	CloudMarchOut o;
+	if (!cloudDev(c, CLOUD_DEV_OLD_MARCH) && cloudRayMissesAll(dir, c)) {
+		o.color = half4(0.0h, 0.0h, 0.0h, 1.0h);
+		o.dist = c.march.z;
+		return o;
+	}
 	float visit = floor(c.misc.x / (n * n));
 	float seed = cloudMode(c, CLOUD_MODE_STABLE) ? shadeHash01(shadeHash3(int3(int2(hp), 0), 0x2c1b3c6du)) : shadeNoise(hp, 0);
 	float jitter = fract(seed + visit * 0.6180339887);
-	CloudResult r = cloudSky(dir, int(c.march.x), int(c.march.y), 2, jitter, f, c, weather, noise, lut, lutS, c.windDir.w);
-	CloudMarchOut o;
+	float fallbackDist = c.march.z;
+	CloudResult r = cloudSky(dir, int(c.march.x), int(c.march.y), 2, jitter, f, c, weather, noise, lut, lutS, c.windDir.w, true, 0.0, fallbackDist);
 	o.color = half4(half3(min(r.S, 60000.0)), half(r.T));
-	float dist = r.dist;
-	if (dist < 0.0) {
-		CloudRay ray = cloudRay(dir, c);
-		float t0, t1;
-		dist = cloudSegment(ray, c.layer.x, c.layer.y, c.misc.z, c.march.z, t0, t1) ? 0.5 * (t0 + t1) : c.march.z;
-	}
-	o.dist = dist;
+	o.dist = r.dist >= 0.0 ? r.dist : fallbackDist;
 	return o;
 }
 
 static inline half4 cloudCatmullRom(texture2d<half> tex, float2 uv, float2 size) {
 	float2 pos = uv * size;
 	float2 t1 = floor(pos - 0.5) + 0.5;
-	float2 f = pos - t1;
-	float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-	float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-	float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-	float2 w3 = f * f * (-0.5 + 0.5 * f);
-	float2 w12 = w1 + w2;
+	half2 f = half2(pos - t1);
+	half2 f2 = f * f;
+	half2 w0 = f * (-0.5h + f * (1.0h - 0.5h * f));
+	half2 w1 = 1.0h + f2 * (-2.5h + 1.5h * f);
+	half2 w2 = f * (0.5h + f * (2.0h - 1.5h * f));
+	half2 w3 = f2 * (-0.5h + 0.5h * f);
+	half2 w12 = w1 + w2;
 	float2 inv = 1.0 / size;
-	float2 t0 = (t1 - 1.0) * inv, t3 = (t1 + 2.0) * inv, t12 = (t1 + w2 / w12) * inv;
-	float4 c = float4(tex.sample(cloudClamp, float2(t12.x, t0.y))) * (w12.x * w0.y)
-		+ float4(tex.sample(cloudClamp, float2(t0.x, t12.y))) * (w0.x * w12.y)
-		+ float4(tex.sample(cloudClamp, t12)) * (w12.x * w12.y)
-		+ float4(tex.sample(cloudClamp, float2(t3.x, t12.y))) * (w3.x * w12.y)
-		+ float4(tex.sample(cloudClamp, float2(t12.x, t3.y))) * (w12.x * w3.y);
-	float wsum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+	float2 t0 = (t1 - 1.0) * inv, t3 = (t1 + 2.0) * inv, t12 = (t1 + float2(w2 / w12)) * inv;
+	half4 c = tex.sample(cloudClamp, float2(t12.x, t0.y)) * (w12.x * w0.y)
+		+ tex.sample(cloudClamp, float2(t0.x, t12.y)) * (w0.x * w12.y)
+		+ tex.sample(cloudClamp, t12) * (w12.x * w12.y)
+		+ tex.sample(cloudClamp, float2(t3.x, t12.y)) * (w3.x * w12.y)
+		+ tex.sample(cloudClamp, float2(t12.x, t3.y)) * (w12.x * w3.y);
+	half wsum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
 	c /= wsum;
-	return half4(half3(max(c.rgb, 0.0)), half(saturate(c.a)));
+	return half4(max(c.rgb, 0.0h), saturate(c.a));
 }
 
 struct CloudResolveOut {
@@ -916,11 +1147,12 @@ fragment CloudResolveOut cloud_resolve(CloudVsOut in [[stage_in]], constant Clou
 			h = clamp(h, lo - pad, hi + pad);
 		}
 	}
+	float maxAge = abs(c.frame.w);
 	CloudResolveOut o;
 	if (mine) {
-		float w = valid ? 1.0 / min(age + 1.0, c.frame.w) : 1.0;
+		float w = valid ? 1.0 / min(age + 1.0, maxAge) : 1.0;
 		o.color = valid ? mix(h, now, half(w)) : now;
-		o.age = half(min(age + 1.0, c.frame.w) / 64.0);
+		o.age = half(min(age + 1.0, maxAge) / 64.0);
 	} else if (valid && age > 0.5) {
 		o.color = h;
 		o.age = half(age / 64.0);
@@ -947,31 +1179,49 @@ fragment CloudResolveStOut cloud_resolve_st(CloudVsOut in [[stage_in]], constant
                                             texture2d<half> hist [[texture(2)]], texture2d<ushort> histData [[texture(3)]]) {
 	uint n = uint(c.windDir.z);
 	uint2 px = uint2(in.position.xy);
+	float2 uv = (float2(px) + 0.5) / c.size.xy;
+	float3 dir = cloudDirection(uv, c);
+	if (!cloudDev(c, CLOUD_DEV_OLD_MARCH) && cloudRayMissesAll(dir, c, 0.025)) {
+		CloudResolveStOut o;
+		o.color = half4(0.0h, 0.0h, 0.0h, 1.0h);
+		o.data = ushort(CLOUD_DIST_NONE);
+		return o;
+	}
 	uint2 slot = uint2(c.frame.xy);
 	uint2 mp = min(px / n, uint2(c.size.zw) - 1u);
 	bool mine = all(px % n == slot);
-	float2 uv = (float2(px) + 0.5) / c.size.xy;
-	float3 dir = cloudDirection(uv, c);
 	half4 now = cur.read(mp);
 	constexpr sampler gatherS(filter::nearest, address::clamp_to_edge);
 	float2 msz = c.size.zw;
-	float4 g0 = curDist.gather(gatherS, float2(mp) / msz);
-	uint4 qu = uint4(histData.gather(gatherS, uv)) & 0xfffu;
-	uint qMin = min(min(qu.x, qu.y), min(qu.z, qu.w));
-	float dNow = max(g0.y, 1.0);
-	float3 wnd = float3(c.wind.x, 0.0, c.wind.y);
-	float dRep = qMin != CLOUD_DIST_NONE ? cloudDistDecode(qMin) : dNow;
-	float4 pc = c.prevViewProj * float4(shadeEye(c.invViewProj) + dir * dRep + wnd, 1.0);
-	float2 puv = pc.xy / max(pc.w, 1e-6) * 0.5 + 0.5;
-	bool valid = c.frame.z < 0.5 && pc.w > 1e-4 && all(puv >= 0.0) && all(puv <= 1.0);
+	float4 g0 = float4(0.0);
+	float dNow = 1.0;
+	bool valid = false;
+	float2 puv = float2(0.0);
+	float dRep = 1.0;
+	float4 A = float4(0.0), B = float4(0.0), pc = float4(0.0);
+	if (c.frame.z < 0.5) {
+		g0 = curDist.gather(gatherS, float2(mp) / msz);
+		uint4 qu = uint4(histData.gather(gatherS, uv)) & 0xfffu;
+		uint qMin = min(min(qu.x, qu.y), min(qu.z, qu.w));
+		dNow = max(g0.y, 1.0);
+		float3 wnd = float3(c.wind.x, 0.0, c.wind.y);
+		dRep = qMin != CLOUD_DIST_NONE ? cloudDistDecode(qMin) : dNow;
+		A = c.prevViewProj * float4(dir, 0.0);
+		B = c.prevViewProj * float4(shadeEye(c.invViewProj) + wnd, 1.0);
+		pc = dRep * A + B;
+		puv = pc.xy / max(pc.w, 1e-6) * 0.5 + 0.5;
+		valid = pc.w > 1e-4 && all(puv >= 0.0) && all(puv <= 1.0);
+	} else {
+		dNow = max(curDist.read(mp).r, 1.0);
+	}
 	half4 h = half4(0.0h, 0.0h, 0.0h, 1.0h);
 	float age = 0.0, dOwn = dNow;
 	uint qOwn = CLOUD_DIST_NONE;
 	bool ownCloud = false;
+	float maxAge = abs(c.frame.w);
 	float drift = 0.0;
 	if (valid && cloudMode(c, CLOUD_MODE_DRIFT)) {
-		float4 pd = c.prevViewProj * float4(dir, 0.0);
-		float2 sep = (puv - (pd.xy / max(pd.w, 1e-6) * 0.5 + 0.5)) * c.size.xy;
+		float2 sep = (puv - (A.xy / max(A.w, 1e-6) * 0.5 + 0.5)) * c.size.xy;
 		float nearW = 1.0 - smoothstep(32.0, 128.0, dRep);
 		float glowW = smoothstep(0.85, 0.97, dot(dir, c.lightDir.xyz));
 		drift = smoothstep(0.5, 1.5, length(sep)) * max(nearW, glowW);
@@ -981,10 +1231,10 @@ fragment CloudResolveStOut cloud_resolve_st(CloudVsOut in [[stage_in]], constant
 		float2 f = fract(puv * c.size.xy - 0.5);
 		float4 ages = float4(q >> 12u);
 		age = mix(mix(ages.w, ages.z, f.x), mix(ages.x, ages.y, f.x), f.y);
-		if (cloudMode(c, CLOUD_MODE_ZOOM)) {
+		if (cloudMode(c, CLOUD_MODE_ZOOM) && c.frame.w > 0.0) {
 			float3 dirR = cloudDirection(uv + float2(1.0 / c.size.x, 0.0), c);
-			float4 a0 = c.prevViewProj * float4(dir, 0.0), a1 = c.prevViewProj * float4(dirR, 0.0);
-			float sz = a0.w > 1e-4 && a1.w > 1e-4 ? length((a1.xy / a1.w - a0.xy / a0.w) * 0.5 * c.size.xy) : 1.0;
+			float4 a1 = c.prevViewProj * float4(dirR, 0.0);
+			float sz = A.w > 1e-4 && a1.w > 1e-4 ? length((a1.xy / a1.w - A.xy / A.w) * 0.5 * c.size.xy) : 1.0;
 			age *= min(1.0, sz * sz);
 		}
 		uint4 qd = q & 0xfffu;
@@ -1000,7 +1250,6 @@ fragment CloudResolveStOut cloud_resolve_st(CloudVsOut in [[stage_in]], constant
 		float dMin = min(min(min(d1, d2), min(d3, d4)), g0.y), dMax = max(max(max(d1, d2), max(d3, d4)), g0.y);
 		bool jump = dMax > dMin * 1.3 + 4.0;
 		if (jump && cloudMode(c, CLOUD_MODE_EDGE)) {
-			float4 A = c.prevViewProj * float4(dir, 0.0), B = pc - dRep * A;
 			float4 pa = dMin * A + B, pb = dMax * A + B;
 			float2 sep = (pa.xy / max(pa.w, 1e-6) - pb.xy / max(pb.w, 1e-6)) * 0.5 * c.size.xy;
 			jump = dot(sep, sep) > 0.25;
@@ -1011,13 +1260,13 @@ fragment CloudResolveStOut cloud_resolve_st(CloudVsOut in [[stage_in]], constant
 			half4 pad = (hi - lo) * 0.15h;
 			h = jump ? clamp(h, lo - pad, hi + pad) : mix(h, clamp(h, lo - pad, hi + pad), half(drift));
 		}
-		age = min(age, mix(min(c.frame.w, 15.0), 1.0, drift));
+		age = min(age, mix(min(maxAge, 15.0), 1.0, drift));
 	}
 	const half clear = 0.995h;
 	bool histCloud = valid && age > 0.5 && ownCloud && h.a < clear;
 	CloudResolveStOut o;
 	uint ageOut, qOut;
-	float cap = mix(min(c.frame.w, 15.0), 2.0, drift);
+	float cap = mix(min(maxAge, 15.0), 2.0, drift);
 	if (mine) {
 		float w = valid ? 1.0 / min(age + 1.0, cap) : 1.0;
 		o.color = valid ? mix(h, now, half(w)) : now;
@@ -1102,7 +1351,8 @@ fragment half4 cloud_dome(CloudVsOut in [[stage_in]], constant ShadeFrame &f [[b
 	float jitter = fract(shadeNoise(in.position.xy, 0) + c.dome.x * 0.6180339887);
 	float2 dsz = float2(prev.get_width(), prev.get_height());
 	float foot = sqrt((6.2831853 / dsz.x) * (1.5707963 / dsz.y));
-	CloudResult r = cloudSky(dir, int(c.dome.w), 2, 1, jitter, f, c, weather, noise, lut, lutS, foot);
+	float dummyDist = c.march.z;
+	CloudResult r = cloudSky(dir, int(c.dome.w), 2, 1, jitter, f, c, weather, noise, lut, lutS, foot, false, 64.0, dummyDist);
 	half4 now = half4(half3(min(r.S, 60000.0)), half(r.T));
 	if (c.frame.z > 0.5) return now;
 	return mix(prev.read(uint2(in.position.xy)), now, half(c.dome.z));
@@ -1119,11 +1369,13 @@ fragment half cloud_shadow(CloudVsOut in [[stage_in]], constant CloudParams &c [
 	int N = cloudDev(c, CLOUD_DEV_OLD_SHADOW) ? 6 : clamp(int(ceil((sb - sa) / 36.0)), 6, 24);
 	float ds = (sb - sa) / float(N);
 	float tau = 0.0;
+	float tauStop = 6.0 / max(c.shape.z * 0.8, 1e-4);
 	float3 base = float3(rel.x, yRef - c.layer.z, rel.y);
 	for (int i = 0; i < N; i++) {
 		float s = sa + (float(i) + 0.5) * ds;
 		float3 p = base + float3(L.x, ly, L.z) * s;
 		tau += cloudDensity(p, yRef + ly * s, 1, c, weather, noise, 1.0, cloudDev(c, CLOUD_DEV_OLD_MIP) ? 1.1 : 0.0) * ds;
+		if (tau >= tauStop) return 0.0h;
 	}
 	return half(exp(-tau * c.shape.z * 0.8));
 }

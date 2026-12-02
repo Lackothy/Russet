@@ -1,6 +1,7 @@
 package com.lackothy.russet.mixin.fabulous;
 
 import com.lackothy.russet.fabulous.EffectParticles;
+import com.lackothy.russet.fabulous.Glow;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.particle.Particle;
 import net.minecraft.client.particle.ParticleEngine;
@@ -28,5 +29,11 @@ abstract class EffectParticleEngineMixin {
             add(ours);
             cir.setReturnValue(ours);
         }
+    }
+
+    @Inject(method = "createParticle", at = @At("RETURN"))
+    private void russet$glow(ParticleOptions options, double x, double y, double z, double xd, double yd, double zd,
+                             CallbackInfoReturnable<Particle> cir) {
+        Glow.made(cir.getReturnValue());
     }
 }

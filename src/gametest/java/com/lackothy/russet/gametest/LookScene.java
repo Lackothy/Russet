@@ -1,5 +1,6 @@
 package com.lackothy.russet.gametest;
 
+import com.lackothy.russet.pack.RussetPack;
 import com.lackothy.russet.video.VideoOptions;
 import mcopt.metal.lod.LodConfig;
 import mcopt.metal.shade.Shade;
@@ -29,6 +30,14 @@ import java.util.Set;
 final class LookScene {
 
     private LookScene() {
+    }
+
+    private static void russetPack(ClientGameTestContext context, boolean on) {
+        context.waitFor(mc -> mc.gui.overlay() == null && (on || mc.getResourcePackRepository().getSelectedIds().contains(RussetPack.ID)), 1200);
+        context.runOnClient(mc -> RussetPack.choose(on));
+        context.waitTicks(5);
+        context.waitFor(mc -> mc.gui.overlay() == null, 1200);
+        System.out.println("[Russet look] the Russet Pack " + (on ? "on" : "off"));
     }
 
     private static final int SETTLE = Integer.getInteger("russet.tour.look.settle", 80);
@@ -88,6 +97,10 @@ final class LookScene {
                         "execute positioned %.1f 0 %.1f positioned over motion_blocking_no_leaves run setblock ~ ~ ~ torch", shore[0] + x, shore[2] + z));
                 }
             }
+            boolean packOff = Boolean.getBoolean("russet.tour.look.packOff");
+            if (packOff) {
+                russetPack(context, false);
+            }
             for (Map.Entry<String, Map<String, String>> variant : variants.entrySet()) {
                 Map<String, String> saved = new LinkedHashMap<>();
                 variant.getValue().forEach((key, value) -> {
@@ -107,6 +120,9 @@ final class LookScene {
                 farSettings(variant.getValue());
                 rebuilt(context, variant.getValue());
                 System.out.println("[Russet look] " + variant.getKey() + " done");
+            }
+            if (packOff) {
+                russetPack(context, true);
             }
             if (Boolean.getBoolean("russet.tour.look.live")) {
                 boolean started = context.computeOnClient(mc -> Shade.on());
@@ -147,6 +163,8 @@ final class LookScene {
         view(context, world, out, "noon", ground + " " + (sea + 180) + " 3", name + "-noon-land");
         view(context, world, out, "12400", ground + " " + sea + " 3", name + "-sunset-shore");
         view(context, world, out, "18000", ground + " " + (sea + 180) + " 3", name + "-night-land");
+        view(context, world, out, "13200", higher + " 90 20", name + "-dusk-high");
+        view(context, world, out, "18000", higher + " 0 20", name + "-night-high");
         if (Boolean.getBoolean("russet.tour.look.dims")) {
             dims(context, world, out, name);
         }

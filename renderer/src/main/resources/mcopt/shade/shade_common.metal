@@ -1,5 +1,3 @@
-// Modified for Russet: below the horizon the sky is the horizon's (shadeScatter); the Soft look's output and sky lookup
-// (SHADE_SOFT_F: flags2.z bit 16).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -164,11 +162,7 @@ static inline float3 shadeCurve3(float3 x) {
 	return y * y * 1.006 / (y + 0.006);
 }
 
-// Russet: the Soft look (ShadeLook.tier.z 3) in shaders that only get the ShadeFrame (ShadeFrame.soft).
-#define SHADE_SOFT_F(f) (((f).flags2.z & 0x10000) != 0)
-
 static inline float3 shadeOutput(float3 radiance, constant ShadeFrame &f) {
-	if (SHADE_SOFT_F(f)) return shadeSoftEncode(max(radiance, 0.0) * f.time.z); // Russet: Mellow's curve, gamma and vibrance
 	float3 c = max(radiance, 0.0);
 	float lin = shadeLuma(c);
 	float rods = (1.0 - smoothstep(0.004, 0.04, lin)) * 0.55;
@@ -210,11 +204,6 @@ static inline float shadePhaseM(float mu, float g) {
 }
 
 static float3 shadeScatter(float3 dir, float3 lightDir, float intensity, float mie, thread float3 &transmittance) {
-	// Russet: below the horizon, the horizon's sky (ShadeSky.scatter does the same): the ground through the haze was a grey band
-	if (dir.y < 0.0) {
-		float h = length(dir.xz);
-		dir = h > 1e-4 ? float3(dir.x / h, 0.0, dir.z / h) : float3(1.0, 0.0, 0.0);
-	}
 	float r0 = SHADE_R_GROUND + SHADE_ALTITUDE;
 	float b = r0 * dir.y;
 	float tEnd = -b + sqrt(max(b * b - r0 * r0 + SHADE_R_TOP * SHADE_R_TOP, 0.0));
@@ -253,6 +242,7 @@ static inline float3 shadeGoldenHour(float dirY, float sunY, float rain) {
 
 static inline float3 shadeSunsetGrade(float3 dir, float3 sun, float sunY, float rain) {
 	float w = (1.0 - smoothstep(0.02, 0.32, sunY)) * smoothstep(-0.16, -0.02, sunY) * (1.0 - rain);
+	if (w <= 0.0) return float3(1.0);
 	float h = 1.0 - saturate(abs(dir.y));
 	float dl = dot(dir.xz, dir.xz), sl = dot(sun.xz, sun.xz);
 	float toward = dl > 1e-8 && sl > 1e-8 ? dot(dir.xz, sun.xz) * rsqrt(dl * sl) * 0.5 + 0.5 : 0.5;
@@ -284,7 +274,15 @@ static inline float3 shadeSunsetStretch(float3 dir, float3 sun, float sunY, floa
 	return float3(dir.xz * sqrt(max(1.0 - y * y, 0.0) / max(dl, 1e-8)), y).xzy;
 }
 
-static float3 shadeSkyRadiance(float3 dir, constant ShadeFrame &f, thread float3 &transmittance, bool art = false) {
+static inline float3 shadeAwaySunset(float3 sky, float3 dir, constant ShadeFrame &f) {
+	if (f.zenithColor.w >= 1.0) return sky;
+	float dl = dot(dir.xz, dir.xz), sl = dot(f.sunDirWorld.xz, f.sunDirWorld.xz);
+	float az = dl > 1e-8 && sl > 1e-8 ? dot(dir.xz, f.sunDirWorld.xz) * rsqrt(dl * sl) : 0.0;
+	float k = (1.0 - saturate(f.zenithColor.w)) * (1.0 - smoothstep(-0.2, 0.4, az))
+	        * (1.0 - smoothstep(0.02, 0.32, f.sunDirWorld.w)) * smoothstep(-0.16, -0.02, f.sunDirWorld.w) * (1.0 - f.weather.x);
+	return mix(sky, float3(shadeLuma(sky)), k);
+}
+static float3 shadeSkyRadiance(float3 dir, constant ShadeFrame &f, thread float3 &transmittance, bool art = false, bool gradeAway = true) {
 	float3 sky = float3(0.0);
 	float3 tr = float3(1.0);
 	float mie = f.atmosphere.z;
@@ -298,7 +296,7 @@ static float3 shadeSkyRadiance(float3 dir, constant ShadeFrame &f, thread float3
 	if (art) sky = shadeSunsetChroma(sky, f.sunDirWorld.w, rain);
 	sky = mix(sky, float3(l) * float3(0.92, 0.96, 1.0) * (1.0 - 0.45 * f.weather.y), rain * 0.75) * f.atmosphere.w;
 	transmittance = tr;
-	return sky;
+	return gradeAway ? shadeAwaySunset(sky, dir, f) : sky;
 }
 
 static inline float3 shadeHorizon(float3 dir, constant ShadeFrame &f) {
@@ -376,7 +374,7 @@ static inline float3 shadeSkyLookup(float3 dir, texture2d<half> lut, sampler s, 
 	float v = sqrt(saturate(dir.y));
 	float2 uv = (float2(u, v) * float2(SHADE_LUT_W - 1, SHADE_LUT_H - 1) + 0.5) / float2(SHADE_LUT_W, SHADE_LUT_H);
 	float3 sky = float3(lut.sample(s, uv, level(0.0)).rgb);
-	return dir.y < 0.0 && !SHADE_SOFT_F(f) ? sky * mix(1.0, 0.55, saturate(-dir.y * 3.0)) : sky;
+	return dir.y < 0.0 ? sky * mix(1.0, 0.55, saturate(-dir.y * 3.0)) : sky;
 }
 
 static inline float3 shadeFogAir(float3 radiance, float3 p, float vanillaFog, texture2d<half> lut, sampler s, constant ShadeFrame &f) {
@@ -479,6 +477,12 @@ static half shadeShadow(depth2d_array<float> map, sampler cmp, constant ShadeFra
 	return half(m0 >= 1.0 ? far : mix(near, far, smoothstep(0.85, 1.0, m0)));
 }
 
+#if defined(SHADE_WSOFT_T2) && !defined(SHADE_WSOFT_TAPS)
+#define SHADE_WSOFT_TAPS 2
+#endif
+#ifndef SHADE_WSOFT_TAPS
+#define SHADE_WSOFT_TAPS 4
+#endif
 static inline float shadeShadowCascadeDisc(depth2d_array<float> map, sampler cmp, uint layer, float4x4 vp, float3 p, float3 offset, float r,
                                            float turn, thread float &m, float contact = 0.0, float3 L = float3(0.0)) {
 	float4 c0 = vp * float4(p + offset, 1.0);
@@ -495,13 +499,39 @@ static inline float shadeShadowCascadeDisc(depth2d_array<float> map, sampler cmp
 		if (db > 0.02) r = clamp(db * contact, 0.1, r);
 	}
 	float s = 0.0;
+	float cs;
+	float sn = sincos(turn * 2.39996323, cs);
+	float3 rax = (ax * cs + az * sn) * r, raz = (az * cs - ax * sn) * r;
+	float zStep = contact > 0.0 ? zPerBlock * (r / contact) : 0.0;
+#if SHADE_WSOFT_TAPS == 4
+	const float3 disc[4] = {
+		float3( 0.35355339,  0.00000000, 0.35355339),
+		float3(-0.45154434,  0.41365165, 0.61237244),
+		float3( 0.06911610, -0.78754236, 0.79056942),
+		float3( 0.56917150,  0.74232325, 0.93541435),
+	};
 	for (int i = 0; i < 4; i++) {
-		float a = (float(i) + turn) * 2.39996323, d = r * sqrt((float(i) + 0.5) * 0.25);
+		float3 c = c0.xyz + rax * disc[i].x + raz * disc[i].y;
+		s += map.sample_compare(cmp, shadeShadowUV(c), layer, c.z + zStep * disc[i].z);
+	}
+#elif SHADE_WSOFT_TAPS == 2
+	const float3 disc[2] = {
+		float3( 0.50000000,  0.00000000, 0.50000000),
+		float3(-0.63858017,  0.58499177, 0.86602540),
+	};
+	for (int i = 0; i < 2; i++) {
+		float3 c = c0.xyz + rax * disc[i].x + raz * disc[i].y;
+		s += map.sample_compare(cmp, shadeShadowUV(c), layer, c.z + zStep * disc[i].z);
+	}
+#else
+	for (int i = 0; i < SHADE_WSOFT_TAPS; i++) {
+		float a = (float(i) + turn) * 2.39996323, d = r * sqrt((float(i) + 0.5) * (1.0 / SHADE_WSOFT_TAPS));
 		float3 c = c0.xyz + ax * (cos(a) * d) + az * (sin(a) * d);
 		float ref = contact > 0.0 ? c.z + zPerBlock * (d / contact) : c.z;
 		s += map.sample_compare(cmp, shadeShadowUV(c), layer, ref);
 	}
-	return s * 0.25;
+#endif
+	return s * (1.0 / SHADE_WSOFT_TAPS);
 }
 
 static half shadeShadowSoft(depth2d_array<float> map, sampler cmp, constant ShadeFrame &f, float3 p, half3 n, float r, float2 pixel,
@@ -515,7 +545,7 @@ static half shadeShadowSoft(depth2d_array<float> map, sampler cmp, constant Shad
 	float turn = shadeNoise(pixel, f.flags2.x);
 	float m1;
 	float far = shadeShadowCascadeDisc(map, cmp, 1u, f.shadowViewProj[1], p, dir * f.cascadeSplits.w, r, turn, m1, contact, L);
-	if (m1 >= 1.0) return shadeShadow(map, cmp, f, p, n, false);
+	if (m1 >= 1.0) return half(1.0);
 	return half(mix(far, 1.0, smoothstep(0.85, 1.0, m1)));
 }
 

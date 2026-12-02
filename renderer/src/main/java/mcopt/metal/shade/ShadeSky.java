@@ -1,5 +1,3 @@
-// Modified for Russet: below the horizon the sky is the horizon's (scatter), and the clear sky's haze is Russet's look's and live
-// (mie: RussetLook.SKY_HAZE, user.skyHaze).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -34,6 +32,23 @@ public final class ShadeSky {
 	public static final float AMBIENT_DESATURATE = 0.2f;
 	public static final float KEY = 0.61f, EXPOSURE_MIN = 0.1f, EXPOSURE_MAX = 1.6f, ADAPT_SECONDS = 1.2f;
 	public static final float ADAPTATION = 0.5f;
+	private static final float[][] AMBIENT_SAMPLES = ambientSamples();
+	private static float[][] ambientSamples() {
+		float[][] bands = {{0f, 0.35f, 8}, {0.35f, 0.8f, 8}, {0.8f, 1.2f, 6}, {1.2f, 1.5707963f, 1}};
+		float[][] samples = new float[23][4];
+		int at = 0;
+		for (float[] band : bands) {
+			float lo = band[0], hi = band[1], mid = 0.5f * (lo + hi);
+			int n = (int) band[2];
+			float solid = (float) (2 * Math.PI * (Math.sin(hi) - Math.sin(lo))) / n;
+			float cy = (float) Math.sin(mid), ch = (float) Math.cos(mid);
+			for (int i = 0; i < n; i++) {
+				double a = (i + 0.5) * 2 * Math.PI / n;
+				samples[at++] = new float[] {ch * (float) Math.cos(a), cy, ch * (float) Math.sin(a), solid};
+			}
+		}
+		return samples;
+	}
 
 	private ShadeSky() {
 	}
@@ -76,14 +91,6 @@ public final class ShadeSky {
 	}
 
 	static void scatter(float dx, float dy, float dz, float lx, float ly, float lz, float intensity, float mie, float[] tint, float[] out) {
-		// Russet: below the horizon, the horizon's sky (shadeScatter does the same): the ground through the haze was a grey band
-		// under every far view, where the land fades into it
-		if (dy < 0f) {
-			float h = (float) Math.sqrt(dx * dx + dz * dz);
-			dx = h > 1e-4f ? dx / h : 1f;
-			dz = h > 1e-4f ? dz / h : 0f;
-			dy = 0f;
-		}
 		float r0 = R_GROUND + ALTITUDE;
 		float b = r0 * dy;
 		float tEnd = -b + (float) Math.sqrt(Math.max(b * b - r0 * r0 + R_TOP * R_TOP, 0f));
@@ -128,8 +135,7 @@ public final class ShadeSky {
 		}
 
 		float mie() {
-			// Russet: the clear sky's share is Russet's look's, and live (user.skyHaze, 1 = Russet's)
-			return 0.75f * RussetLook.SKY_HAZE * Live.f(ShadeLook.U + "skyHaze", 1f, 0f, 3f) + 3.25f * this.rain;
+			return 0.75f + 3.25f * this.rain;
 		}
 
 		float exposureBias() {
@@ -146,39 +152,49 @@ public final class ShadeSky {
 		float l = luma(out[0], out[1], out[2]);
 		for (int k = 0; k < 3; k++) out[k] = Math.max(l + (out[k] - l) * SKY_SATURATION, out[k] * 0.5f);
 		float gh = goldenHourWeight(s.sunY, s.rain), h = 1f - Math.min(Math.abs(dy), 1f);
-		if (sunsetArt) {
-			float dl = dx * dx + dz * dz, sl = s.sunX * s.sunX + s.sunZ * s.sunZ;
-			float toward = dl > 1e-8f && sl > 1e-8f ? (float) ((dx * s.sunX + dz * s.sunZ) / Math.sqrt(dl * sl)) * 0.5f + 0.5f : 0.5f;
-			float band = (float) Math.pow(Math.max(h, 1e-4f), 9f + (2f - 9f) * toward * toward);
-			float t = toward > 0.5f ? (float) Math.pow(toward * 2f - 1f, 2.5) : toward * 2f;
-			float[] a = toward > 0.5f ? ART_SIDE : ART_AWAY, b = toward > 0.5f ? ART_TOWARD : ART_SIDE;
-			float sl3 = (float) Math.sqrt(s.sunX * s.sunX + s.sunY * s.sunY + s.sunZ * s.sunZ);
-			float cs = Math.max((dx * s.sunX + dy * s.sunY + dz * s.sunZ) / Math.max(sl3, 1e-6f), 0f);
-			float glow = (float) Math.pow(cs, 10.0);
-			float k = gh * Math.min(0.2f + 0.8f * band + 0.4f * glow, 1f);
-			for (int c = 0; c < 3; c++) {
-				float col = a[c] + (b[c] - a[c]) * t;
-				col += (ART_HALO[c] - col) * glow * 0.4f;
-				out[c] *= 1f + (col - 1f) * k;
+		if (gh > 0f) {
+			if (sunsetArt) {
+				float dl = dx * dx + dz * dz, sl = s.sunX * s.sunX + s.sunZ * s.sunZ;
+				float toward = dl > 1e-8f && sl > 1e-8f ? (float) ((dx * s.sunX + dz * s.sunZ) / Math.sqrt(dl * sl)) * 0.5f + 0.5f : 0.5f;
+				float band = (float) Math.pow(Math.max(h, 1e-4f), 9f + (2f - 9f) * toward * toward);
+				float t = toward > 0.5f ? (float) Math.pow(toward * 2f - 1f, 2.5) : toward * 2f;
+				float[] a = toward > 0.5f ? ART_SIDE : ART_AWAY, b = toward > 0.5f ? ART_TOWARD : ART_SIDE;
+				float sl3 = (float) Math.sqrt(s.sunX * s.sunX + s.sunY * s.sunY + s.sunZ * s.sunZ);
+				float cs = Math.max((dx * s.sunX + dy * s.sunY + dz * s.sunZ) / Math.max(sl3, 1e-6f), 0f);
+				float glow = (float) Math.pow(cs, 10.0);
+				float k = gh * Math.min(0.2f + 0.8f * band + 0.4f * glow, 1f);
+				for (int c = 0; c < 3; c++) {
+					float col = a[c] + (b[c] - a[c]) * t;
+					col += (ART_HALO[c] - col) * glow * 0.4f;
+					out[c] *= 1f + (col - 1f) * k;
+				}
+				float mx = Math.max(out[0], Math.max(out[1], out[2])), mn = Math.min(out[0], Math.min(out[1], out[2]));
+				if (mx > 1e-6f) {
+					float kc = smoothstep(0.55f, 1f, 1f - mn / mx) * gh, lc = luma(out[0], out[1], out[2]);
+					float cr = (out[0] - lc) * (1f - 0.36f * kc), cg = (out[1] - lc) * (1f - 0.36f * kc), cb = (out[2] - lc) * (1f - 0.36f * kc);
+					cg -= 0.06f * kc * Math.max(cr, 0f);
+					out[0] = Math.max(lc + cr, 0f); out[1] = Math.max(lc + cg, 0f); out[2] = Math.max(lc + cb, 0f);
+				}
+			} else {
+				float ghw = gh * (0.55f + 0.45f * h * h * h);
+				out[0] *= 1f + 0.45f * ghw; out[1] *= 1f + 0.02f * ghw; out[2] *= 1f - 0.28f * ghw;
 			}
-			float mx = Math.max(out[0], Math.max(out[1], out[2])), mn = Math.min(out[0], Math.min(out[1], out[2]));
-			if (gh > 0f && mx > 1e-6f) {
-				float kc = smoothstep(0.55f, 1f, 1f - mn / mx) * gh, lc = luma(out[0], out[1], out[2]);
-				float cr = (out[0] - lc) * (1f - 0.36f * kc), cg = (out[1] - lc) * (1f - 0.36f * kc), cb = (out[2] - lc) * (1f - 0.36f * kc);
-				cg -= 0.06f * kc * Math.max(cr, 0f);
-				out[0] = Math.max(lc + cr, 0f); out[1] = Math.max(lc + cg, 0f); out[2] = Math.max(lc + cb, 0f);
-			}
-		} else {
-			gh *= 0.55f + 0.45f * h * h * h;
-			out[0] *= 1f + 0.45f * gh; out[1] *= 1f + 0.02f * gh; out[2] *= 1f - 0.28f * gh;
 		}
 		float grey = 1f - 0.45f * s.thunder, w = s.rain * 0.75f;
 		out[0] = mix(out[0], l * 0.92f * grey, w) * SKY_BRIGHTNESS;
 		out[1] = mix(out[1], l * 0.96f * grey, w) * SKY_BRIGHTNESS;
 		out[2] = mix(out[2], l * grey, w) * SKY_BRIGHTNESS;
+		if (sunsetAway < 1f && gh > 0f) {
+			float dl = dx * dx + dz * dz, sl = s.sunX * s.sunX + s.sunZ * s.sunZ;
+			float az = dl > 1e-8f && sl > 1e-8f ? (float) ((dx * s.sunX + dz * s.sunZ) / Math.sqrt(dl * sl)) : 0f;
+			float k = (1f - sunsetAway) * (1f - smoothstep(-0.2f, 0.4f, az)) * gh;
+			float lum = luma(out[0], out[1], out[2]);
+			for (int c = 0; c < 3; c++) out[c] = mix(out[c], lum, k);
+		}
 	}
 
 	public static volatile boolean sunsetArt = true;
+	public static volatile float sunsetAway = 1f;
 	private static final float[] ART_HALO = {1.55f, 1.0f, 0.70f}, ART_TOWARD = {1.50f, 0.96f, 0.72f}, ART_SIDE = {1.40f, 0.97f, 0.82f}, ART_AWAY = {1.18f, 0.90f, 1.06f};
 
 	static float goldenHourWeight(float sunY, float rain) {
@@ -205,11 +221,58 @@ public final class ShadeSky {
 		public final float[] ambientToward = new float[3], ambientAway = new float[3];
 		public final float[][] horizon = new float[8][3];
 		public float sceneLuma;
+		private final float[] transmittance = new float[3], sample = new float[3], up = new float[3], toward = new float[3], away = new float[3];
+		private boolean cached;
+		private float cSunX, cSunY, cSunZ, cMoonX, cMoonY, cMoonZ, cMoonPhase, cRain, cThunder, cSunsetAway;
+		private boolean cSunsetArt;
+		private final float[] rawLightDir = new float[3], rawLight = new float[3], rawAmbientSky = new float[3], rawAmbientGround = new float[3],
+			rawZenith = new float[3], rawAmbientToward = new float[3], rawAmbientAway = new float[3];
+		private final float[][] rawHorizon = new float[8][3];
+		private boolean rawSunLight;
+		private float rawSceneLuma;
+
+		private void saveRaw() {
+			System.arraycopy(lightDir, 0, rawLightDir, 0, 3);
+			System.arraycopy(light, 0, rawLight, 0, 3);
+			System.arraycopy(ambientSky, 0, rawAmbientSky, 0, 3);
+			System.arraycopy(ambientGround, 0, rawAmbientGround, 0, 3);
+			System.arraycopy(zenith, 0, rawZenith, 0, 3);
+			System.arraycopy(ambientToward, 0, rawAmbientToward, 0, 3);
+			System.arraycopy(ambientAway, 0, rawAmbientAway, 0, 3);
+			for (int i = 0; i < 8; i++) System.arraycopy(horizon[i], 0, rawHorizon[i], 0, 3);
+			rawSunLight = sunLight;
+			rawSceneLuma = sceneLuma;
+		}
+
+		private void restoreRaw() {
+			System.arraycopy(rawLightDir, 0, lightDir, 0, 3);
+			System.arraycopy(rawLight, 0, light, 0, 3);
+			System.arraycopy(rawAmbientSky, 0, ambientSky, 0, 3);
+			System.arraycopy(rawAmbientGround, 0, ambientGround, 0, 3);
+			System.arraycopy(rawZenith, 0, zenith, 0, 3);
+			System.arraycopy(rawAmbientToward, 0, ambientToward, 0, 3);
+			System.arraycopy(rawAmbientAway, 0, ambientAway, 0, 3);
+			for (int i = 0; i < 8; i++) System.arraycopy(rawHorizon[i], 0, horizon[i], 0, 3);
+			sunLight = rawSunLight;
+			sceneLuma = rawSceneLuma;
+		}
 	}
 
 	public static void compute(Sky s, Result r) {
+		if (r.cached && r.cSunsetArt == sunsetArt && r.cSunsetAway == sunsetAway
+			&& Math.abs(s.sunX - r.cSunX) < 1e-4f && Math.abs(s.sunY - r.cSunY) < 1e-4f && Math.abs(s.sunZ - r.cSunZ) < 1e-4f
+			&& Math.abs(s.moonX - r.cMoonX) < 1e-4f && Math.abs(s.moonY - r.cMoonY) < 1e-4f && Math.abs(s.moonZ - r.cMoonZ) < 1e-4f
+			&& Math.abs(s.moonPhase - r.cMoonPhase) < 1e-4f && Math.abs(s.rain - r.cRain) < 1e-4f && Math.abs(s.thunder - r.cThunder) < 1e-4f) {
+			r.restoreRaw();
+			return;
+		}
+		r.cached = true;
+		r.cSunX = s.sunX; r.cSunY = s.sunY; r.cSunZ = s.sunZ;
+		r.cMoonX = s.moonX; r.cMoonY = s.moonY; r.cMoonZ = s.moonZ;
+		r.cMoonPhase = s.moonPhase; r.cRain = s.rain; r.cThunder = s.thunder;
+		r.cSunsetArt = sunsetArt; r.cSunsetAway = sunsetAway;
 		float mie = s.mie();
-		float[] t = new float[3], tmp = new float[3];
+		float[] t = r.transmittance, tmp = r.sample;
 		r.sunLight = s.sunY > -0.06f;
 		if (r.sunLight) {
 			transmittance(s.sunY, mie, t);
@@ -225,24 +288,16 @@ public final class ShadeSky {
 		}
 		float ax = s.sunX, az = s.sunZ, al = (float) Math.sqrt(ax * ax + az * az);
 		if (al > 1e-3f) { ax /= al; az /= al; } else { ax = 1f; az = 0f; }
-		float[] up = new float[3], toward = new float[3], away = new float[3];
-		float[][] bands = {{0f, 0.35f, 8}, {0.35f, 0.8f, 8}, {0.8f, 1.2f, 6}, {1.2f, 1.5707963f, 1}};
-		for (float[] band : bands) {
-			float lo = band[0], hi = band[1];
-			int n = (int) band[2];
-			float mid = 0.5f * (lo + hi);
-			float solid = (float) (2 * Math.PI * (Math.sin(hi) - Math.sin(lo))) / n;
-			float cy = (float) Math.sin(mid), ch = (float) Math.cos(mid);
-			for (int i = 0; i < n; i++) {
-				double a = (i + 0.5) * 2 * Math.PI / n;
-				float dx = ch * (float) Math.cos(a), dz = ch * (float) Math.sin(a);
-				radiance(s, dx, cy, dz, tmp);
-				float side = dx * ax + dz * az;
-				for (int k = 0; k < 3; k++) {
-					up[k] += tmp[k] * cy * solid;
-					toward[k] += tmp[k] * Math.max(side, 0f) * solid;
-					away[k] += tmp[k] * Math.max(-side, 0f) * solid;
-				}
+		float[] up = r.up, toward = r.toward, away = r.away;
+		for (int k = 0; k < 3; k++) up[k] = toward[k] = away[k] = 0f;
+		for (float[] sample : AMBIENT_SAMPLES) {
+			float dx = sample[0], cy = sample[1], dz = sample[2], solid = sample[3];
+			radiance(s, dx, cy, dz, tmp);
+			float side = dx * ax + dz * az;
+			for (int k = 0; k < 3; k++) {
+				up[k] += tmp[k] * cy * solid;
+				toward[k] += tmp[k] * Math.max(side, 0f) * solid;
+				away[k] += tmp[k] * Math.max(-side, 0f) * solid;
 			}
 		}
 		float sunOnGround = Math.max(r.lightDir[1], 0f);
@@ -265,6 +320,7 @@ public final class ShadeSky {
 			radiance(s, x, 0.0f, (float) Math.sqrt(Math.max(0f, 1f - x * x)), r.horizon[i]);
 		}
 		r.sceneLuma = luma(r.light[0], r.light[1], r.light[2]) * 0.55f * Math.max(r.lightDir[1], 0.35f) + luma(r.ambientSky[0], r.ambientSky[1], r.ambientSky[2]);
+		r.saveRaw();
 	}
 
 	private static void desaturate(float[] c, float amount) {

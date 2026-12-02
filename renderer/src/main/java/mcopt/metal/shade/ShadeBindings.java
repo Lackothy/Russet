@@ -1,4 +1,4 @@
-// Modified for Russet: the bind hooks bind only while the shaders draw (on).
+// Modified for Russet: the bind hooks bind only while the shaders draw (on); farTerrain, whether far terrain takes their light.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -37,7 +37,7 @@ public final class ShadeBindings {
 	private static final long[] buffers = new long[RING];
 	private static final ByteBuffer[] views = new ByteBuffer[RING];
 	private static int slot;
-	private static boolean failed, fallback;
+	private static boolean failed, fallback, published;
 
 	private ShadeBindings() {
 	}
@@ -122,6 +122,11 @@ public final class ShadeBindings {
 	static void publish() {
 		ShadeNative.set(buffers[slot], 0, shadowMap != 0 ? shadowMap : dummyShadow, compareSampler);
 		ShadeNative.setM2(ctx, buffers[slot], LOOK_OFFSET, gpuBuffer);
+		published = true;
+	}
+
+	public static boolean farTerrain() {
+		return on() && ready() && !fallback && published && ShadeFrameUpdater.FRAME.dimension == ShadeFrame.DIM_OVERWORLD;
 	}
 
 	static void setPrevSceneValid(boolean valid) {

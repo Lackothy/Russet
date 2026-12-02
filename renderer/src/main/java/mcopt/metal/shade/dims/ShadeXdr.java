@@ -36,7 +36,7 @@ public final class ShadeXdr {
 	private static long layer;
 	private static float loggedHeadroom = -1f, peak = 1f, sinceQuery = 1f, target = 1f, headroomNow = 1f, potential = 1f;
 	static final float KNEE = DimsConfig.floatFlag("mcopt.shade.xdrKnee", 2.0f, 0.5f, 16f), RANGE = 3.5f;
-	private static float testClock;
+	private static float testClock, headroomLogAt;
 
 	static float knee() {
 		return mcopt.metal.shade.Live.f("mcopt.shade.xdrKnee", KNEE, 0.5f, 16f);
@@ -127,8 +127,9 @@ public final class ShadeXdr {
 			}
 			float cap = mcopt.metal.shade.Live.f("mcopt.shade.xdrPeak", DimsConfig.XDR_PEAK, 1f, 16f);
 			target = edrHere ? Math.max(1f, Math.min(headroomNow, cap)) : 1f;
-			if (Math.abs(headroomNow - loggedHeadroom) > 0.1f) {
+			if (loggedHeadroom < 0f || (Math.abs(headroomNow - loggedHeadroom) > 0.5f && testClock - headroomLogAt >= 10f)) {
 				loggedHeadroom = headroomNow;
+				headroomLogAt = testClock;
 				System.out.println("[mcopt] shade: XDR headroom " + headroomNow + " (potential " + potential + "), highlight peak " + target);
 			}
 		}
@@ -157,6 +158,9 @@ public final class ShadeXdr {
 
 	public static boolean highlights() {
 		if (fullScene()) return fullSceneFrame();
+		var mc = net.minecraft.client.Minecraft.getInstance();
+		var screen = mc != null ? mc.gui.screen() : null;
+		if (screen != null && !(screen instanceof net.minecraft.client.gui.screens.ChatScreen)) return false;
 		return on && edrHere && (!skip || hot) && !(peak <= 1.00001f && mcopt.metal.shade.Live.b("mcopt.shade.xdrPeakSkip", true));
 	}
 

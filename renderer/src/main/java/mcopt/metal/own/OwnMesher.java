@@ -94,6 +94,8 @@ public final class OwnMesher {
 		}
 	}
 
+	private static final boolean PLANT_CUTOUT = mcopt.metal.shade.Shade.INSTALLED && !"false".equals(System.getProperty("mcopt.shade.foliage.cutoutPlants"));
+
 	public static SectionCompiler.@Nullable Results compile(boolean ambientOcclusion, boolean cutoutLeaves, BlockStateModelSet blockModelSet,
 		FluidStateModelSet fluidModelSet, BlockColors blockColors, SectionPos sectionPos, RenderSectionRegion region, VertexSorting vertexSorting,
 		SectionBufferBuilderPack builders) {
@@ -154,9 +156,10 @@ public final class OwnMesher {
 		OwnBlockRenderer ownRenderer = own != null && OwnBlockRenderer.ON ? OwnBlockRenderer.get(ambientOcclusion, blockColors) : null;
 		if (ownRenderer != null) ownRenderer.qrecSink = OwnQrec.ON ? quads : null;
 		VertexConsumer[] translucent = new VertexConsumer[1];
+		boolean[] plant = new boolean[1];
 		BlockQuadOutput quadOutput = (x, y, z, quad, instance) -> {
 			ChunkSectionLayer layer = quad.materialInfo().layer();
-			if (layer == ChunkSectionLayer.SOLID) quads.put(0, x, y, z, quad, instance);
+			if (layer == ChunkSectionLayer.SOLID) quads.put(plant[0] ? 1 : 0, x, y, z, quad, instance);
 			else if (layer == ChunkSectionLayer.CUTOUT) quads.put(1, x, y, z, quad, instance);
 			else if (startedLayers != null) translucent(startedLayers, builders, translucent).putBlockBakedQuad(x, y, z, quad, instance);
 		};
@@ -190,6 +193,7 @@ public final class OwnMesher {
 						if (fluidLight[0] != null) fluidLight[0].water = fluidState.is(net.minecraft.tags.FluidTags.WATER);
 						fluidRenderer.tesselate(level, pos, fluidOutput, blockState, fluidState);
 					}
+					plant[0] = PLANT_CUTOUT && mcopt.metal.shade.Shade.on() && startedLayers != null && mcopt.metal.shade.ShadeFoliage.rootedPlant(blockState);
 					if (blockState.getRenderShape() == RenderShape.MODEL && api != null) {
 						api.block(SectionPos.sectionRelative(pos.getX()), SectionPos.sectionRelative(pos.getY()), SectionPos.sectionRelative(pos.getZ()), region, pos,
 							blockState, blockModelSet.get(blockState), blockState.getSeed(pos));

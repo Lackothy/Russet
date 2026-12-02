@@ -25,7 +25,7 @@ import net.minecraft.client.Minecraft;
 
 public final class ShadeAurora {
 	static final int RESOURCE = 11;
-	static final float SCALE = Math.max(0.1f, Math.min(1f, Float.parseFloat(System.getProperty("mcopt.shade.aurora.scale", "0.5"))
+	static final float SCALE = Math.max(0.1f, Math.min(1f, Float.parseFloat(System.getProperty("mcopt.shade.aurora.scale", "0.35"))
 		* (mcopt.metal.shade.taa.TaaConfig.ENABLED ? mcopt.metal.shade.taa.TaaConfig.SCALE : 1f)));
 
 	static float scale() {
@@ -71,7 +71,7 @@ public final class ShadeAurora {
 			if (pipeline == 0) {
 				long t0 = mcopt.metal.shade.ShadeCompile.now();
 				library = ShadeRender.library(source());
-				pipeline = ShadeRender.pipeline(library, "shade_fs_vs", "shade_aurora_pass", ShadeRender.RGBA16F, ShadeRender.BLEND_NONE);
+				pipeline = ShadeRender.pipeline(library, "shade_fs_vs", "shade_aurora_pass", ShadeRender.RG11B10F, ShadeRender.BLEND_NONE);
 				mcopt.metal.shade.ShadeCompile.setup("aurora", t0);
 			}
 			var window = Minecraft.getInstance().getWindow();
@@ -80,7 +80,7 @@ public final class ShadeAurora {
 			int w = Math.max(16, Math.round(outSize[0] * scale)), h = Math.max(16, Math.round(outSize[1] * scale));
 			if (texture == 0 || w != width || h != height) {
 				if (texture != 0) retired.add(new long[] {texture, frame + 8});
-				texture = ShadeRender.texture(ShadeRender.RGBA16F, w, h, false, "mcopt shade: aurora");
+				texture = ShadeRender.texture(ShadeRender.RG11B10F, w, h, false, "mcopt shade: aurora");
 				width = w;
 				height = h;
 			}

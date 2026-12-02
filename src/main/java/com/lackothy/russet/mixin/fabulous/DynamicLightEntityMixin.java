@@ -1,6 +1,7 @@
 package com.lackothy.russet.mixin.fabulous;
 
 import com.lackothy.russet.fabulous.DynamicLights;
+import com.lackothy.russet.fabulous.Glow;
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import com.llamalad7.mixinextras.sugar.Local;
 import net.minecraft.client.renderer.entity.EntityRenderer;
@@ -13,6 +14,6 @@ abstract class DynamicLightEntityMixin {
 
     @ModifyReturnValue(method = "getPackedLightCoords", at = @At("RETURN"))
     private int russet$dynamicLight(int packed, @Local(argsOnly = true) Entity entity, @Local(argsOnly = true) float partialTick) {
-        return DynamicLights.raise(packed, entity, partialTick);
+        return Glow.flashLight(DynamicLights.raise(packed, entity, partialTick));
     }
 }

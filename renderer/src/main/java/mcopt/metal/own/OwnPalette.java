@@ -7,7 +7,7 @@ import net.minecraft.util.BitStorage;
 import net.minecraft.world.level.chunk.Palette;
 import net.minecraft.world.level.chunk.PalettedContainer;
 
-final class OwnPalette {
+public final class OwnPalette {
 	private static final MethodHandle DATA, STORAGE, PALETTE;
 
 	static {
@@ -27,7 +27,7 @@ final class OwnPalette {
 	}
 
 	@SuppressWarnings("unchecked")
-	static <T> Palette<T> unpack(PalettedContainer<T> c, int[] ids) {
+	public static <T> Palette<T> unpack(PalettedContainer<T> c, int[] ids) {
 		try {
 			Object data = (Object) DATA.invokeExact(c);
 			((BitStorage) STORAGE.invokeExact(data)).unpack(ids);

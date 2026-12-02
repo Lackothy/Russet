@@ -1,3 +1,4 @@
+// Modified for Russet: the flash's share handed on (ShadeWeather.afterglow).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -110,6 +111,7 @@ public final class WeatherFrame {
 		ShadeWeather.flashDir[1] = glowDir[1];
 		ShadeWeather.flashDir[2] = glowDir[2];
 		ShadeWeather.flash = afterglow * Live.f("mcopt.shade.flashLight", FLASH_LIGHT, 0f, 10f);
+		ShadeWeather.afterglow = afterglow;
 	}
 
 	private static final float FLASH_LIGHT = ShadeWeather.floatFlag("mcopt.shade.flashLight", 5f);

@@ -12,24 +12,13 @@ src/main/java/mcopt/metal/Switch.java, src/main/java/mcopt/metal/ScreenTimes.jav
 src/main/java/mcopt/metal/Upscaler.java, src/main/native/upscale.m and
 src/main/java/mcopt/metal/mixin/MetalMixinPlugin.java, src/main/java/mcopt/metal/mixin/lod/LodFluidEdgeMixin.java,
 src/main/java/mcopt/metal/lod/LodSaved.java, src/main/java/mcopt/metal/own/OwnLeaves.java,
-src/main/java/mcopt/metal/mixin/ownmesh/OwnMeshLeavesMixin.java, src/main/java/mcopt/metal/shade/RussetLook.java,
-src/main/java/mcopt/metal/shade/ShadeLive.java, src/main/java/mcopt/metal/mixin/shade/ShadeLiveMixin.java,
-src/main/java/mcopt/metal/shade/ShadeSoft.java, src/main/resources/mcopt/shade/shade_soft.metal and
-src/main/java/mcopt/metal/mixin/shade/ShadeBossSkyMixin.java, and mcopt-metal.mixins.json names that plugin,
-mcopt-metal-ownmesh.mixins.json the leaves mixin and mcopt-metal-shade.mixins.json the live one and the boss fog's sky. Any other file changed for Russet says so at the top.
+src/main/java/mcopt/metal/mixin/ownmesh/OwnMeshLeavesMixin.java, src/main/java/mcopt/metal/shade/ShadeLive.java and
+src/main/java/mcopt/metal/mixin/shade/ShadeLiveMixin.java, and mcopt-metal.mixins.json names that plugin,
+mcopt-metal-ownmesh.mixins.json the leaves mixin and mcopt-metal-shade.mixins.json the live one. Any other file changed for Russet says so at the top.
 Metal Shaders' settings screen (shade/ShadeSettingsScreen.java) is left out: its settings are rows of Russet's video settings.
 Russet's own files here, and Russet's changes to the others, are under the PolyForm Shield License 1.0.0 (../LICENSE).
 
-The shaders' Soft style (src/main/java/mcopt/metal/shade/ShadeSoft.java, src/main/resources/mcopt/shade/shade_soft.metal and
-the Soft parts of shade_look.metal) is ported from Mellow (https://modrinth.com/shader/mellow,
-https://codeberg.org/TheCMK/mellow-shader), version 3.5, by TheCMK, Copyright (c) 2026 TheCMK, MIT License (its licence file
-as it stands: LICENSES/MIT-Mellow.txt): its time-of-day weights, colour scheme, sky, lighting, border and air fog, stars,
-square sun and moon, exposure and vibrance. The tone curve (shadeUchimura) is Uchimura 2017 as written in glsl-tone-map
-(https://github.com/dmnsgn/glsl-tone-map), Copyright (C) 2019 Damien Seguin, MIT License (LICENSES/MIT-glsl-tone-map.txt),
-which Mellow uses. Russet's port, Metal code of its own, is under the PolyForm Shield License 1.0.0 with those notices kept.
-
-
-Russet also carries Metal Shaders 1.2.6-alpha (mcopt-shade, https://github.com/GaelQuinta/minecraft-metal-shaders,
+Russet also carries Metal Shaders 2.0.1-alpha (mcopt-shade, https://github.com/GaelQuinta/minecraft-metal-shaders,
 by Gael Quintanilla and contributors), merged into the same copy: src/main/java/mcopt/metal/shade and its native and
 Metal files, with its changes to mcopt's own. Its notice follows, as it stands there; paths in it start at metal/.
 
@@ -58,7 +47,9 @@ Native shading M3 volumetric clouds (metal/src/main/resources/mcopt/shade/clouds
 Shaders (https://github.com/sixthsurge/photon), commit 26c2906e, Copyright (c) 2025 Benjamin Stott ("sixthsurge"), MIT
 License (full text: LICENSES/MIT-Photon.txt): the cumulus altitude shaping, the "powder" term, the cloud phase function
 as a mix of forward and backward lobes, the octave loop of the multiple-scattering approximation, the aerial perspective
-blend by the clouds' apparent distance, and the checkerboard + reprojected-history upscaling. The history's 5-tap
+blend by the clouds' apparent distance, and the checkerboard + reprojected-history upscaling; since 1.2.7 also
+include/sky/clouds/altocumulus.glsl: the altocumulus layer's density (coverage test, altitude carve, damped Worley
+erosion, edges hardening toward the top over a wispy base) and its short march. The history's 5-tap
 Catmull-Rom fetch (cloudCatmullRom) is the MJP gist named under TAAU above, MIT License. The rest of the file is original
 (Apache-2.0).
 
@@ -69,3 +60,9 @@ from the camera to the scene with the sun's shadow at every step and the per-ste
 air's phase function (a forward and a backward Henyey-Greenstein lobe, 0.7 / 0.3 with g 0.5 / -0.2, summed over four octaves
 of a multiple-scattering approximation). The shade grid (vl_shade_grid), the shadowed-difference output and the rest of the
 file are original (Apache-2.0).
+
+Native shading golden-hour mist (metal/src/main/java/mcopt/metal/shade/ShadeLook.java, mcopt.shade.vl.goldenMist): portions
+adapted from the same Photon Shaders commit 26c2906e, Copyright (c) 2025 Benjamin Stott ("sixthsurge"), MIT License (full
+text: LICENSES/MIT-Photon.txt): the mist's density by the time of day and the blue hour (program/c0_vl.vsh,
+air_fog_mie_coeff), the time weights behind it (shaders.properties: me_fade, me_weight, time_sunrise, time_noon,
+time_sunset) and the evening glow (include/fog/air_fog_vl.glsl). The rest of the file is original (Apache-2.0).

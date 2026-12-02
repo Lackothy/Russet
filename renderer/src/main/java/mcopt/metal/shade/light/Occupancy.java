@@ -42,8 +42,12 @@ final class Occupancy {
 	private final IntBuffer bits;
 	private final long[] held = new long[SLOTS];
 	private final boolean[] dirty = new boolean[SLOTS];
+	private int dirtyCount;
 	private final int[] retry = new int[SLOTS];
 	private final int[] scratch = new int[WORDS];
+	private final int[] air = new int[WORDS];
+	private final int[] palIdx = new int[4096];
+	private final boolean[] palOcc = new boolean[4096];
 	private int ox = Integer.MIN_VALUE, oy, oz;
 	private int refresh;
 	private ClientLevel level;
@@ -76,6 +80,7 @@ final class Occupancy {
 		if (full != fullOnly) {
 			fullOnly = full;
 			java.util.Arrays.fill(this.dirty, true);
+			this.dirtyCount = SLOTS;
 			java.util.Arrays.fill(this.retry, 0);
 		}
 		if (lvl != this.level) {
@@ -96,7 +101,8 @@ final class Occupancy {
 						long k = key(sx, sy, sz);
 						if (this.held[s] != k) {
 							this.held[s] = k;
-							this.bits.put(s * WORDS, new int[WORDS], 0, WORDS);
+							this.bits.put(s * WORDS, this.air, 0, WORDS);
+							if (!this.dirty[s]) this.dirtyCount++;
 							this.dirty[s] = true;
 							this.retry[s] = 0;
 							this.slotGen[s] = ++this.generation;
@@ -109,7 +115,7 @@ final class Occupancy {
 		int csx = Math.floorDiv((int) Math.floor(camX), 16), csy = Math.floorDiv((int) Math.floor(camY), 16), csz = Math.floorDiv((int) Math.floor(camZ), 16);
 		int filled = 0;
 		long deadline = t0 + budgetNanos;
-		while (System.nanoTime() < deadline) {
+		while (this.dirtyCount > 0 && System.nanoTime() < deadline) {
 			int best = -1, bestD = Integer.MAX_VALUE, waiting = 0;
 			for (int dy = 0; dy < SPAN; dy++) {
 				for (int dz = 0; dz < SPAN; dz++) {
@@ -135,11 +141,13 @@ final class Occupancy {
 			int sx = (int) (k >> 42), sz = (int) (k << 22 >> 42), sy = (int) (k << 44 >> 44);
 			if (fill(lvl, best, sx, sy, sz)) {
 				this.dirty[best] = false;
+				this.dirtyCount--;
 			} else {
 				this.retry[best] = 30;
 			}
 			filled++;
 		}
+		if (this.dirtyCount == 0) this.pending = 0;
 		if (System.nanoTime() < deadline + budgetNanos / 2) {
 			this.refresh = (this.refresh + 1) % SLOTS;
 			long k = this.held[this.refresh];
@@ -168,15 +176,24 @@ final class Occupancy {
 						if (!states.maybeHas(CLEAR)) {
 							java.util.Arrays.fill(w, -1);
 						} else {
-							int i = 0;
-							for (int y = 0; y < 16; y++) {
-								for (int z = 0; z < 16; z++) {
-									int word = 0;
-									for (int x = 0; x < 16; x++) {
-										if (occludes(states.get(x, y, z))) word |= 1 << ((i + x) & 31);
+							var p = mcopt.metal.own.OwnPalette.unpack(states, this.palIdx);
+							int ps = p.getSize();
+							if (ps <= this.palOcc.length) {
+								for (int k = 0; k < ps; k++) this.palOcc[k] = occludes(p.valueFor(k));
+								for (int wIdx = 0; wIdx < WORDS; wIdx++) {
+									int base = wIdx << 5, word = 0;
+									for (int b = 0; b < 32; b++) {
+										if (this.palOcc[this.palIdx[base + b]]) word |= 1 << b;
 									}
-									w[i >> 5] |= word;
-									i += 16;
+									w[wIdx] = word;
+								}
+							} else {
+								for (int wIdx = 0; wIdx < WORDS; wIdx++) {
+									int base = wIdx << 5, word = 0;
+									for (int b = 0; b < 32; b++) {
+										if (occludes(p.valueFor(this.palIdx[base + b]))) word |= 1 << b;
+									}
+									w[wIdx] = word;
 								}
 							}
 						}
@@ -232,6 +249,7 @@ final class Occupancy {
 		if (sx < this.ox || sx >= this.ox + SPAN || sy < this.oy || sy >= this.oy + SPAN || sz < this.oz || sz >= this.oz + SPAN) return;
 		int s = slot(sx, sy, sz);
 		if (this.held[s] != key(sx, sy, sz)) return;
+		if (!this.dirty[s]) this.dirtyCount++;
 		this.dirty[s] = true;
 		this.retry[s] = 0;
 	}

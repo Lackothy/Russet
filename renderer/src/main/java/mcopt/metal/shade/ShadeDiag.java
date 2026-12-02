@@ -32,7 +32,7 @@ public final class ShadeDiag {
 	private static final String[] THERMAL = {"nominal", "fair", "serious", "critical"};
 	private static @Nullable MethodHandle thermal;
 	private static boolean linked;
-	private static long start, last;
+	private static long start, last, lastThermalPoll;
 	private static int frames, hitches, lastThermal = -1;
 	private static long worst, gcStart, gcCountStart, cpuStart;
 	private static double gpuSeconds, gpuTotal;
@@ -77,10 +77,14 @@ public final class ShadeDiag {
 			hitchesTotal++;
 		}
 		worst = Math.max(worst, ft);
-		int th = thermal();
-		if (th != lastThermal) {
-			if (lastThermal >= 0 || th > 0) System.out.println("[mcopt] shade: diag: macOS thermal state " + name(th));
-			lastThermal = th;
+		int th = lastThermal;
+		if (lastThermal < 0 || now - lastThermalPoll >= 1_000_000_000L) {
+			lastThermalPoll = now;
+			th = thermal();
+			if (th != lastThermal) {
+				if (lastThermal >= 0 || th > 0) System.out.println("[mcopt] shade: diag: macOS thermal state " + name(th));
+				lastThermal = th;
+			}
 		}
 		if (now - start < PERIOD) return;
 		long[] gc = gc();

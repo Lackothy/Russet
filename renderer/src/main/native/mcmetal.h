@@ -66,4 +66,5 @@ void mc_render_resume(Enc *enc, id<MTLComputeCommandEncoder> compute);
 extern const char *mc_reopen_why;
 void mc_render_reopen(Enc *enc);
 extern void (*mc_reopen_hook)(Enc *enc);
+id<MTLBuffer> mc_buffer_private(Ctx *ctx, id<MTLBuffer> src, uint64_t size);
 MTLMathMode mc_math(void);

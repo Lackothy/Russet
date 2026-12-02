@@ -1401,6 +1401,8 @@ constant bool F_QFLAT_SET [[function_constant(21)]];
 constant bool F_QFLAT = is_function_constant_defined(F_QFLAT_SET) && F_QFLAT_SET;
 constant bool F_GROUP_SET [[function_constant(25)]];
 constant bool F_GROUP = is_function_constant_defined(F_GROUP_SET) && F_GROUP_SET;
+constant bool F_SWAY_SET [[function_constant(26)]];
+constant bool F_SWAY = is_function_constant_defined(F_SWAY_SET) && F_SWAY_SET;
 
 static float linearFogV(float vertexDistance, float fogStart, float fogEnd) {
 	if (vertexDistance <= fogStart) return 0.0;
@@ -1424,6 +1426,9 @@ struct VOut {
 #ifdef MCOPT_SHADE
 	float3 shadePos [[function_constant(F_VARY)]];
 	half2 shadeLight [[function_constant(F_VARY)]];
+#ifdef SHADE_COLOR_LIGHT
+	half3 shadeColor [[function_constant(F_VARY)]];
+#endif
 #endif
 };
 
@@ -1470,9 +1475,9 @@ constant bool FAT [[function_constant(2)]];
 constant bool CPU_CLIP [[function_constant(3)]];
 
 static VOut ownVertex(uint vi, int3 origin, int uploadMs, constant DrawFrame &df, device const void *arenaRaw, constant Projection &proj,
-	constant Globals &g, constant Terrain &t, texture2d<float> lightmap, sampler lightSampler, thread float3 &rel);
+	constant Globals &g, constant Terrain &t, texture2d<float> lightmap, sampler lightSampler, thread float3 &rel, float3 disp = float3(0));
 static VOut ownShade(Vtx v, int3 origin, int uploadMs, constant DrawFrame &df, constant Projection &proj, constant Globals &g,
-	constant Terrain &t, texture2d<float> lightmap, sampler lightSampler, thread float3 &rel);
+	constant Terrain &t, texture2d<float> lightmap, sampler lightSampler, thread float3 &rel, float3 disp = float3(0));
 
 static Vtx ownQrec(device const void *arenaRaw, uint r, uint c) {
 	device const uint2 *w = ((device const uint2 *) arenaRaw) + r * 5;
@@ -1520,13 +1525,114 @@ constant bool OWN_REC = true;
 constant bool OWN_REC = false;
 #endif
 
+struct ShadeSway {
+	float4 phase;
+	float4 wind;
+	float4 amp;
+	float4 info;
+	float4 push[8];
+	float4 pushH[2];
+	float4 leafPhase;
+};
+
+static Vtx ownFetch(uint vi, device const void *arenaRaw) {
+	Vtx v;
+	if (OWN_REC && COMPACT) {
+		v = ownQrec(arenaRaw, vi >> 2, vi & 3);
+	} else if (COMPACT && F_TIGHT) {
+		uint4 w = ((device const uint4 *) arenaRaw)[vi];
+		v.pos = packed_float3(OWN_POS3(arenaRaw, ushort(w.x), ushort(w.x >> 16), ushort(w.y)));
+		v.color = as_type<uchar4>(w.z);
+		v.uv0 = packed_float2(float2(ushort(w.w), ushort(w.w >> 16)) / 65536.0);
+		v.uv2 = short2(uchar(w.y >> 16), uchar(w.y >> 24));
+	} else if (COMPACT) {
+		CVtx c = ((device const CVtx *) arenaRaw)[vi];
+		v.pos = packed_float3(OWN_POS3(arenaRaw, c.px, c.py, c.pz));
+		v.color = c.color;
+		v.uv0 = packed_float2(float2(c.u, c.v) / 65536.0);
+		v.uv2 = short2(c.lu, c.lv);
+	} else {
+		v = ((device const Vtx *) arenaRaw)[vi];
+	}
+	return v;
+}
+
+static float3 ownSway(uint vi, int3 origin, float3 cam, device const void *arenaRaw, constant ShadeSway &sw, texture2d<float> cls, thread float &swA) {
+	swA = 0.0;
+	if (sw.info.x < 1.0) return float3(0);
+	Vtx v = ownFetch(vi, arenaRaw);
+	float3 p = float3(v.pos);
+	float fade = 1.0 - smoothstep(24.0, 48.0, length(p + cam));
+	if (fade <= 0.0) return float3(0);
+	Vtx o = ownFetch(vi ^ 2u, arenaRaw);
+	float2 mid = (float2(v.uv0) + float2(o.uv0)) * 0.5;
+	uint k = uint(cls.read(uint2(clamp(mid * sw.info.xy, float2(0), sw.info.xy - 1.0))).r * 255.0 + 0.5);
+	if (k == 0 || k > 6) return float3(0);
+	float3 a = float3(origin & 1023) + p;
+	float sky01 = saturate(float(v.uv2.y) / 240.0);
+	float gate = smoothstep(k == 1 ? 0.02 : 0.55, k == 1 ? 0.30 : 0.9, sky01) * sw.wind.y * fade;
+	const float K = 6.2831853 / 32.0;
+	float3 d = float3(0);
+	if (k == 1 || k == 5) {
+		float amp = (k == 1 ? sw.amp.x : sw.amp.z) * gate;
+		if (amp <= 0.0) return float3(0);
+		d.x = sin(sw.leafPhase.x + dot(a, K * float3(3, 2, 5))) + 0.5 * sin(sw.leafPhase.y + dot(a, K * float3(-7, 4, 3)));
+		d.y = 0.5 * sin(sw.leafPhase.z + dot(a, K * float3(5, -3, 2)));
+		d.z = sin(sw.leafPhase.y + dot(a, K * float3(-2, 5, 4))) + 0.5 * sin(sw.leafPhase.w + dot(a, K * float3(6, 3, -5)));
+		swA = amp / 1.5;
+		return d * swA;
+	}
+	float dy = p.y - float(o.pos.y);
+	float yq = min(p.y, float(o.pos.y)), base = fract(yq);
+	bool tall = abs(dy) >= 0.7;
+	if (tall && base > 0.06 && base < 0.78) return float3(0);
+	float h = tall ? (dy > 0.0 ? 1.0 : 0.0) : saturate(p.y - (yq - base + (base >= 0.78 ? 1.0 : 0.0)));
+	float hw = k == 3 ? 0.5 * h : k == 4 ? 0.5 + 0.5 * h : h;
+	float w = hw * hw;
+	if (w <= 0.0) return float3(0);
+	float amp = (k == 6 ? sw.amp.w : sw.amp.y) * gate;
+	if (amp > 0.0) {
+		float2 cxz = float2(origin.xz & 1023) + 0.5 * (p.xz + float2(o.pos.xz));
+		uint2 cc = uint2(int2(floor(cxz)) & 1023);
+		uint hh = (cc.x * 73856093u) ^ (cc.y * 19349663u);
+		hh = (hh ^ (hh >> 13)) * 1274126177u;
+		float ph = float(hh >> 16) * (6.2831853 / 65536.0);
+		float2 dir = sw.wind.xz, side = float2(-dir.y, dir.x);
+		float front = 0.5 + 0.5 * sin(sw.wind.w - dot(dir, cxz) * (6.2831853 / 24.0));
+		float wob = sin(sw.phase.y + ph) + 0.4 * sin(sw.phase.w + 2.0 * ph);
+		d.xz = (dir * (0.3 + 0.7 * front * front + 0.3 * wob) + side * 0.3 * sin(sw.phase.x + 1.7 * ph)) * (amp * w);
+	}
+	int n = int(sw.info.z);
+	if (n > 0 && sw.info.w > 0.0) {
+		float3 c = p + cam;
+		for (int i = 0; i < n; i++) {
+			float4 e = sw.push[i];
+			float eh = sw.pushH[i >> 2][i & 3];
+			float3 r = c - e.xyz;
+			if (r.y < -0.5 || r.y > eh + 0.25) continue;
+			float dist = length(r.xz);
+			float f = 1.0 - smoothstep(0.1, e.w, dist);
+			if (f <= 0.0) continue;
+			f *= f * (3.0 - 2.0 * f);
+			float2 away = dist > 0.001 ? r.xz / dist : sw.wind.xz;
+			d.xz += away * (f * 0.55 * sw.info.w * w * fade);
+			d.y -= f * 0.25 * sw.info.w * w * fade;
+		}
+	}
+	return d;
+}
+
 vertex VOut own_vs(uint vid [[vertex_id]], uint iid [[instance_id]], constant DrawFrame &df [[buffer(20)]],
 	device const void *arenaRaw [[buffer(16)]], device const Section *sections [[buffer(17)]], device const Rec *recs [[buffer(18)]],
 	device const uint *lists [[buffer(19)]], constant Projection &proj [[buffer(21)]], constant Globals &g [[buffer(22)]],
 	constant Terrain &t [[buffer(23)]], device const uint *qlist [[buffer(25)]], texture2d<float> lightmap [[texture(17)]],
 	sampler lightSampler [[sampler(15)]],
 	device uint *oracleKept [[buffer(26), function_constant(F_ORACLE)]], constant uint &oracleFrame [[buffer(27), function_constant(F_ORACLE)]],
-	constant Fog &fogV [[buffer(24), function_constant(F_FOGVERT_ANY)]], constant uint4 &grp [[buffer(29), function_constant(F_GROUP)]]
+	constant Fog &fogV [[buffer(24), function_constant(F_FOGVERT_ANY)]], constant uint4 &grp [[buffer(29), function_constant(F_GROUP)]],
+	constant ShadeSway &sway [[buffer(30), function_constant(F_SWAY)]], texture2d<float> swayCls [[texture(28), function_constant(F_SWAY)]]
+#if defined(MCOPT_SHADE) && defined(SHADE_COLOR_LIGHT)
+	, texture3d<float> clFine [[texture(33)]], texture3d<float> clCoarse [[texture(34)]], constant ShadeColorLights &clh [[buffer(15)]]
+#endif
 #ifdef OWN_VCOUNT
 	, device atomic_uint *vcount [[buffer(28)]]
 #endif
@@ -1635,13 +1741,27 @@ vertex VOut own_vs(uint vid [[vertex_id]], uint iid [[instance_id]], constant Dr
 	if (OWN_TPROBE == 2 && TRANSLUCENT && !QUADS) vi = (base + tOff + quad) * 4 + corner;
 #endif
 	float3 rel;
+	float swA = 0.0;
+	float3 disp = F_SWAY ? ownSway(vi, origin, float3(origin - int3(g.CameraBlockPos)) + float3(g.CameraOffset), arenaRaw, sway, swayCls, swA) : float3(0);
 	if (F_ORACLE) {
-		VOut ov = ownVertex(vi, origin, uploadMs, df, arenaRaw, proj, g, t, lightmap, lightSampler, rel);
+		VOut ov = ownVertex(vi, origin, uploadMs, df, arenaRaw, proj, g, t, lightmap, lightSampler, rel, disp);
 		ov.oracleUnit = unitRec;
 		if (quad == 0 && corner == 0 && unitRec != 0xffffffffu) oracleKept[unitRec] = oracleFrame;
 		return ov;
 	}
-	VOut ov = ownVertex(vi, origin, uploadMs, df, arenaRaw, proj, g, t, lightmap, lightSampler, rel);
+	VOut ov = ownVertex(vi, origin, uploadMs, df, arenaRaw, proj, g, t, lightmap, lightSampler, rel, disp);
+#if defined(MCOPT_SHADE) && defined(SHADE_COLOR_LIGHT)
+	if (F_VARY && ov.shadeLight.x >= 0.02h) {
+		float3 w = ov.shadePos - float3(g.CameraOffset);
+		float3 fw = floor(w);
+		ov.shadeColor = half3(clamp(shadeColorLightAt(clh, clFine, clCoarse, int3(fw) + int3(g.CameraBlockPos), w - fw, float(ov.shadeLight.x)), -8.0, 8.0));
+	}
+#endif
+	if (F_SWAY && swA > 0.0) {
+		float4 c = getColor(ov);
+		c.a = 1.0 + 2.0 * swA;
+		putColor(ov, c);
+	}
 	if (F_FV) {
 		float fv = linearFogV(ov.sphericalVertexDistance, fogV.FogEnvironmentalStart, fogV.FogEnvironmentalEnd);
 		if (F_RICH) fv = max(fv, linearFogV(ov.cylindricalVertexDistance, fogV.FogRenderDistanceStart, fogV.FogRenderDistanceEnd));
@@ -1663,7 +1783,7 @@ vertex VOut own_vs(uint vid [[vertex_id]], uint iid [[instance_id]], constant Dr
 }
 
 static VOut ownVertex(uint vi, int3 origin, int uploadMs, constant DrawFrame &df, device const void *arenaRaw, constant Projection &proj,
-	constant Globals &g, constant Terrain &t, texture2d<float> lightmap, sampler lightSampler, thread float3 &rel) {
+	constant Globals &g, constant Terrain &t, texture2d<float> lightmap, sampler lightSampler, thread float3 &rel, float3 disp) {
 	Vtx v;
 	if (OWN_REC && COMPACT && !TRANSLUCENT) {
 		v = ownQrec(arenaRaw, vi >> 2, vi & 3);
@@ -1682,15 +1802,21 @@ static VOut ownVertex(uint vi, int3 origin, int uploadMs, constant DrawFrame &df
 	} else {
 		v = ((device const Vtx *) arenaRaw)[vi];
 	}
-	return ownShade(v, origin, uploadMs, df, proj, g, t, lightmap, lightSampler, rel);
+	return ownShade(v, origin, uploadMs, df, proj, g, t, lightmap, lightSampler, rel, disp);
 }
 
 static VOut ownShade(Vtx v, int3 origin, int uploadMs, constant DrawFrame &df, constant Projection &proj, constant Globals &g,
-	constant Terrain &t, texture2d<float> lightmap, sampler lightSampler, thread float3 &rel) {
+	constant Terrain &t, texture2d<float> lightmap, sampler lightSampler, thread float3 &rel, float3 disp) {
 	VOut o;
+#if defined(MCOPT_SHADE) && defined(SHADE_COLOR_LIGHT)
+	if (F_VARY) {
+		o.shadeColor = half3(0.0h);
+		o.shadeLight = half2(0.0h);
+	}
+#endif
 	rel = float3(v.pos);
 	int3 cbp = int3(g.CameraBlockPos);
-	float3 pos = float3(v.pos) + float3(origin - cbp) + float3(g.CameraOffset);
+	float3 pos = float3(v.pos) + float3(origin - cbp) + float3(g.CameraOffset) + disp;
 	if (CPU_CLIP) o.pos = df.clip * float4(pos, 1.0);
 	else o.pos = (proj.ProjMat * t.ModelViewMat) * float4(pos, 1.0);
 	o.pos.y = -o.pos.y;
@@ -3160,7 +3286,7 @@ struct OwnShadowFrame { int4 camBlock; float4 camOffset; uint listBase, flags, p
 struct OwnShadowOut { float4 pos [[position]]; float2 uv; half alpha; };
 
 static OwnShadowOut ownShadowVertex(uint vid, uint iid, constant OwnShadowFrame &f, constant OwnShadowCascade &c, device const void *arenaRaw,
-	device const Section *sections, device const Rec *recs, device const uint *lists) {
+	device const Section *sections, device const Rec *recs, device const uint *lists, constant ShadeSway &sway, texture2d<float> swayCls) {
 	OwnShadowOut o;
 	o.pos = float4(0, 0, -2, 1);
 	o.uv = float2(0);
@@ -3198,7 +3324,10 @@ static OwnShadowOut ownShadowVertex(uint vid, uint iid, constant OwnShadowFrame 
 	} else {
 		v = ((device const Vtx *) arenaRaw)[vi];
 	}
-	float3 p = float3(v.pos) + float3(origin - f.camBlock.xyz) + f.camOffset.xyz;
+	float3 cam = float3(origin - f.camBlock.xyz) + f.camOffset.xyz;
+	float3 p = float3(v.pos) + cam;
+	float swA;
+	if ((f.flags & 4) != 0) p += ownSway(vi, origin, cam, arenaRaw, sway, swayCls, swA);
 	o.pos = c.viewProj * float4(p, 1.0);
 	o.pos.z -= c.depthBias * o.pos.w;
 	o.uv = float2(v.uv0);
@@ -3208,8 +3337,9 @@ static OwnShadowOut ownShadowVertex(uint vid, uint iid, constant OwnShadowFrame 
 
 vertex OwnShadowOut own_shadow_vs(uint vid [[vertex_id]], uint iid [[instance_id]], device const void *arenaRaw [[buffer(0)]],
 	device const Section *sections [[buffer(1)]], device const Rec *recs [[buffer(2)]], constant OwnShadowCascade &cascade [[buffer(3)]],
-	constant OwnShadowFrame &frame [[buffer(4)]], device const uint *lists [[buffer(5)]]) {
-	return ownShadowVertex(vid, iid, frame, cascade, arenaRaw, sections, recs, lists);
+	constant OwnShadowFrame &frame [[buffer(4)]], device const uint *lists [[buffer(5)]], constant ShadeSway &sway [[buffer(6)]],
+	texture2d<float> swayCls [[texture(1)]]) {
+	return ownShadowVertex(vid, iid, frame, cascade, arenaRaw, sections, recs, lists, sway, swayCls);
 }
 
 fragment void own_shadow_cutout_fs(OwnShadowOut in [[stage_in]], texture2d<float> atlas [[texture(0)]], sampler s [[sampler(0)]]) {

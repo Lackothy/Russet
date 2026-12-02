@@ -57,6 +57,38 @@ static inline float dhBayer(float2 px) {
 	return float(b) / 16.0;
 }
 
+#ifdef SHADE_DH_TRANSLUCENT
+constant int3 DH_SWELL[4] = { int3(11, 6, 80), int3(15, 2, 56), int3(8, 14, 48), int3(19, 12, 40) };
+constant float DH_SWELL_PHASE[4] = {0.9, 3.7, 5.3, 2.2};
+static inline float dhWaterOmega(float w) { return rint(w * (4096.0 / 6.2831853)) * (6.2831853 / 4096.0); }
+static float4 dhWaterSwell(float2 x, float t, float4 dxz, float amp) {
+	float4 o = 0.0;
+	const float base = 6.2831853 / 512.0;
+	for (int i = 0; i < 4; i++) {
+		int3 l = DH_SWELL[i];
+		float2 kv = float2(l.xy) * base;
+		float k = length(kv);
+		float2 dir = kv / k;
+		float s = float(l.z) * 1e-3;
+		float ext = max(abs(dot(dir, dxz.xy)), abs(dot(dir, dxz.zw))) * (k * (1.0 / 6.2831853));
+		float lod = 1.0 - smoothstep(0.125, 0.25, ext);
+		float th = dot(kv, x) + dhWaterOmega(sqrt(9.81 * k) * 0.62) * t + DH_SWELL_PHASE[i];
+		float c;
+		float sn = sincos(th, c);
+		float e = exp(sn - 1.0);
+		float sa = s * amp;
+		o.xy += dir * (sa * c * e * lod);
+		o.w += sa * sa * 0.1076 * (1.0 - lod * lod);
+	}
+	return o;
+}
+static inline float2 dhWaterSwellMask(float2 s, float3 v, float k) {
+	float2 vh = v.xz * rsqrt(max(dot(v.xz, v.xz), 1e-8));
+	float al = dot(s, vh);
+	return s + vh * (max(al, -k * (-v.y) * rsqrt(max(1.0 - v.y * v.y, 1e-6))) - al);
+}
+#endif
+
 fragment float4 main0(DhIn in [[stage_in]], constant DhFrag &u [[buffer(MCOPT_SLOT_fragUniformBlock)]],
                       texture2d<float> atlas [[texture(MCOPT_SLOT_uBlockAtlas)]], sampler atlasSmplr [[sampler(MCOPT_SLOT_uBlockAtlas)]],
                       constant ShadeFrame &sf [[buffer(16)]], constant ShadeLook &sl [[buffer(17)]], constant ShadeGpu &sg [[buffer(18)]],
@@ -74,6 +106,9 @@ fragment float4 main0(DhIn in [[stage_in]], constant DhFrag &u [[buffer(MCOPT_SL
 	float2 fc = dhFaceCoord(in.cell, face);
 	float mipScale = (sf.cameraBlock.w > 0.0 ? sf.cameraBlock.w : 1.0) * 16.0;
 	float2 tdx = dfdx(fc) * mipScale, tdy = dfdy(fc) * mipScale;
+#ifdef SHADE_DH_TRANSLUCENT
+	float4 pdxz = float4(dfdx(p).xz, dfdy(p).xz);
+#endif
 #ifndef SHADE_DH_NOCLIP
 	if (u.dither != 0u) {
 		if (smoothstep(u.clipDistance, u.clipDistance * 1.5, d) <= dhBayer(fragCoord.xy) + 0.001) discard_fragment();
@@ -134,15 +169,37 @@ fragment float4 main0(DhIn in [[stage_in]], constant DhFrag &u [[buffer(MCOPT_SL
 		if (face == 1u && in.color.a < 0.99h && !shadeDev(sf, SHADE_DEV_FLAT_LIGHT)) {
 			float3 v = p / max(d, 1e-4);
 			const float slope2 = 0.2 * 0.2;
-			float cosV = sqrt(v.y * v.y + slope2);
-			float3 r = float3(v.xz * (sqrt(max(1.0 - cosV * cosV, 0.0)) / max(length(v.xz), 1e-4)), cosV).xzy;
+			float3 ns = float3(0.0, 1.0, 0.0), nr = ns;
+			float lost = 0.0;
+			if (sl.user2.z > 0.0) {
+				float2 x = p.xz + sf.cameraFract.xz + fmod(sf.cameraBlock.xz, 2048.0);
+				float amp = sl.user2.z * (1.0 + 0.6 * sf.weather.y);
+				float4 sw;
+				if (sr.waterSwell.get_width() > 1) {
+					constexpr sampler swellSmplr(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(4));
+					half4 sb = sr.waterSwell.sample(swellSmplr, x * (1.0 / 512.0), gradient2d(pdxz.xy * (1.0 / 512.0), pdxz.zw * (1.0 / 512.0)));
+					float2 sg2 = float2(sb.xy);
+					sw = float4(sg2 * amp, float(sb.z), max(float(sb.w) - dot(sg2, sg2), 0.0) * (amp * amp));
+				} else {
+					sw = dhWaterSwell(x, sf.sunPath.w, pdxz, amp);
+				}
+				float2 s = dhWaterSwellMask(sw.xy, v, 0.45);
+				ns = normalize(float3(-s.x, 1.0, -s.y));
+				nr = normalize(float3(-s.x * sl.user2.w, 1.0, -s.y * sl.user2.w));
+				lost = sw.w;
+			}
+			float c0 = max(dot(-v, ns), 0.0), cr = max(dot(-v, nr), 0.0);
+			float cosV = sqrt(c0 * c0 + slope2 + lost);
+			float cosR = sqrt(cr * cr + slope2 + lost);
+			float3 rf = reflect(v, nr);
+			float3 r = float3(rf.xz * (sqrt(max(1.0 - cosR * cosR, 0.0)) / max(length(rf.xz), 1e-4)), cosR).xzy;
 			float open = float(shadeSkyCurve(sky));
 			float m = 1.0 - saturate(cosV);
 			float fr = min((0.0204 + 0.9796 * m * m * m * m * m) * (0.35 + 0.65 * open) * sl.user1.x, 1.0);
 			float3 scr = float3(0.0);
 			float wS = 0.0;
 			if (sl.ssr.x > 0.5 && sl.ssr.y > 0.5 && sl.user1.y > 0.5) {
-				float3 rm = float3(v.x, -v.y, v.z);
+				float3 rm = reflect(v, nr);
 				float4 pc = sl.prevViewProjNoJitter * float4(rm, 0.0);
 				if (pc.w > 1e-4) {
 					float2 uvp0 = pc.xy / pc.w * 0.5 + 0.5;
@@ -170,8 +227,8 @@ fragment float4 main0(DhIn in [[stage_in]], constant DhFrag &u [[buffer(MCOPT_SL
 			}
 			refl *= open;
 			float3 l = sf.lightDirWorld.xyz, h = normalize(l - v);
-			float nh = saturate(h.y), nl = saturate(l.y), nv = max(-v.y, 1e-3);
-			const float a2 = 0.135 * 0.135 * 0.135 * 0.135;
+			float nh = saturate(dot(ns, h)), nl = saturate(dot(ns, l)), nv = max(dot(ns, -v), 1e-3);
+			const float a2 = 0.135 * 0.135 * 0.135 * 0.135 + lost;
 			float dd = nh * nh * (a2 - 1.0) + 1.0;
 			float vis = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 1e-5);
 			float mh = 1.0 - saturate(dot(h, -v));

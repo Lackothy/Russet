@@ -1,5 +1,3 @@
-// Modified for Russet: leaves keep a share of the sun in the canopy's shadow (shadeLit2, ShadeLook user2.w); the Soft look's
-// light and fog (shadeLit2, shadeFogAir2: shade_soft.metal).
 // Copyright 2026 mcopt-shade contributors
 //
 // Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the
@@ -70,14 +68,12 @@ static inline float3 shadeFinish2(float3 radiance, float vanillaFog, constant Sh
 #endif
 }
 
-// ---- lighting model v2 (E09 steps 1-7, 11) -------------------------------------------------------------------------------
-// M1's directional sky light and foliage terms, plus: a slight wrap on the sun term, the art layer's ambient tint, a warm
-// fill in shadow (light bounced off the sunlit surroundings), a broader block-light curve (hot core, long tail) that fades a
-// little by day, a cool minimum light in caves, and a gentle east/west face separation for readability. Light levels 0..1.
-// Russet: v, the unit direction from the camera where the caller has it (the Soft look's light through leaves).
+static inline float shadeLook2Near(float3 p, constant ShadeLook &L) {
+	return L.look2a.w > 0.0 ? 1.0 - smoothstep(0.5 * L.look2a.w, L.look2a.w, length(p)) : 1.0;
+}
+
 static float3 shadeLit2(half3 albedo, half3 n, half sky, half block, half shadow, bool thin, bool foliage, constant ShadeFrame &f,
-                        constant ShadeLook &L, float3 v = float3(0.0)) {
-	if (shadeSoft(L)) return shadeLitSoft(albedo, n, sky, block, shadow, thin, foliage, f, L, v);
+                        constant ShadeLook &L, float look2Near = 1.0) {
 	if (!shadeFeature(L, SHADE_FEATURE_LIGHT_V2)) return shadeLit(albedo, n, sky, block, shadow, thin, foliage, f);
 	float3 Ld = f.lightDirWorld.xyz;
 	half nl = half(dot(float3(n), Ld));
@@ -86,10 +82,7 @@ static float3 shadeLit2(half3 albedo, half3 n, half sky, half block, half shadow
 		: (nl > half(0.0) ? (nl + half(0.08)) / half(1.08) : half(0.0));
 	half gate = f.flags.z != 0 ? smoothstep(half(0.3), half(0.8), sky) : sky * sky * sky * sky;
 	half3 sun = half3(f.sunColor.xyz);
-	// Russet: in the shadow of the leaves above, a leaf keeps a share of the sun, passed on through its neighbours (L.user2.w,
-	// user.leafGlow, 0 = as released): the canopy's sides read near black at noon, where vanilla's are a mid green
-	half lit = foliage ? mix(shadow, half(1.0), half(L.user2.w)) : shadow;
-	half3 direct = sun * (ndl * lit * gate);
+	half3 direct = sun * (ndl * shadow * gate);
 	float2 axis = shadeSkyAxis(f);
 	half towardSun = half(dot(float2(n.xz), axis)) * half(0.5) + half(0.5);
 	half3 side = mix(half3(f.ambientAway.xyz), half3(f.ambientToward.xyz), towardSun);
@@ -97,10 +90,13 @@ static float3 shadeLit2(half3 albedo, half3 n, half sky, half block, half shadow
 	half g = shadeSkyCurve(sky);
 	ambient *= g * (foliage ? half(1.0 + 0.35 * L.user0.z) : half(1.0)) * half3(L.ambientArt.rgb);
 	half3 fill = sun * (half(L.ambientArt.w) * (half(1.0) - shadow * saturate(nl)) * g * g * gate) * half3(L.bounce.rgb);
-	half b7 = block * block * block; b7 = b7 * b7 * block;
-	half F = (half(2.2) * b7 + half(0.55) * pow(max(block, half(1e-3)), half(2.4))) * half(1.0 / 2.75);
-	half day = half(saturate(f.sunDirWorld.w * 4.0 + 0.2));
-	half3 torch = half3(f.ambientBlock.xyz) * F * (half(1.0) - half(0.25) * smoothstep(half(0.5), half(1.0), sky) * day);
+	half3 torch = half3(0.0h);
+	if (block > half(0.0)) {
+		half b7 = block * block * block; b7 = b7 * b7 * block;
+		half F = (half(2.2) * b7 + half(0.55) * pow(max(block, half(1e-3)), half(2.4))) * half(1.0 / 2.75);
+		half day = half(saturate(f.sunDirWorld.w * 4.0 + 0.2));
+		torch = half3(f.ambientBlock.xyz) * F * (half(1.0) - half(0.25) * smoothstep(half(0.5), half(1.0), sky) * day);
+	}
 	half3 minimum = half(f.ambientBlock.w) * mix(half3(0.9h, 1.0h, 1.38h), half3(1.0h), g);
 	if (L.user3.x > 0.0) {
 		half natural = half(min(L.user3.x, 1.0));
@@ -120,8 +116,69 @@ static float3 shadeLit2(half3 albedo, half3 n, half sky, half block, half shadow
 		fill *= half3(0.3h, 0.55h, 0.7h);
 	}
 	half face = half(1.0) - half(0.06) * abs(n.x) * (half(1.0) - abs(n.y));
-	return float3(albedo) * float3((direct + ambient + fill + torch + minimum) * face);
+	if (L.look2a.y > 0.0 && !thin) face *= half(1.0 - L.look2a.y * look2Near * (1.0 - abs(float(n.y))));
+	float3 lit = float3(albedo) * float3((direct + ambient + fill + torch + minimum) * face);
+	if ((thin || foliage) && L.look2a.x > 0.0 && !SHADE_CAMERA_UNDERWATER(f))
+		lit += float3(sun) * mix(float3(1.0), saturate(float3(albedo) / max(dot(float3(albedo), float3(0.2126, 0.7152, 0.0722)), 0.02)) , L.look2a.z)
+			* (L.look2a.x * look2Near * float(shadow * gate) * (thin ? 1.0 : 0.5));
+	return lit;
 }
+
+static half3 shadeLit2Direct(half3 n, half sky, half shadow, bool thin, bool foliage, constant ShadeFrame &f, constant ShadeLook &L) {
+	if (!shadeFeature(L, SHADE_FEATURE_LIGHT_V2)) return half3(0.0h);
+	half nl = half(dot(float3(n), f.lightDirWorld.xyz));
+	half ndl = thin ? half(0.3) + half(0.5) * abs(nl)
+		: foliage ? half(0.25) + half(0.75) * saturate(nl) + half(0.5 * L.user0.z) * saturate(-nl)
+		: (nl > half(0.0) ? (nl + half(0.08)) / half(1.08) : half(0.0));
+	half gate = f.flags.z != 0 ? smoothstep(half(0.3), half(0.8), sky) : sky * sky * sky * sky;
+	half3 direct = half3(f.sunColor.xyz) * (ndl * shadow * gate);
+	if (SHADE_CAMERA_UNDERWATER(f)) direct *= half3(0.22h, 0.5h, 0.62h);
+	return direct * (half(1.0) - half(0.06) * abs(n.x) * (half(1.0) - abs(n.y)));
+}
+
+#define SHADE_CAUSTIC_COUNT 6
+constant float4 SHADE_CAUSTIC_K[SHADE_CAUSTIC_COUNT] = {
+	float4( 0.940,  0.342, 2.41660973, 2.67833043),
+	float4(-0.276,  0.961, 2.99199300, 2.97900703),
+	float4( 0.454, -0.891, 3.69599135, 3.31190018),
+	float4(-0.866, -0.500, 4.58626664, 3.68928179),
+	float4( 0.643,  0.766, 5.66052730, 4.09887836),
+	float4(-0.985,  0.174, 7.05975876, 4.57597128),
+};
+constant float3 SHADE_CAUSTIC_A[SHADE_CAUSTIC_COUNT] = {
+	float3(0.10512004, 0.2520, 0.0),
+	float3(0.13428033, 0.2100, 1.9),
+	float3(0.16392423, 0.1680, 3.8),
+	float3(0.19982147, 0.1330, 5.7),
+	float3(0.24031177, 0.1050, 7.6),
+	float3(0.29904116, 0.0840, 9.5),
+};
+
+static float shadeCausticFocus(float2 x, float t, float kk) {
+	half3 hs = 0.0h;
+	for (int i = 0; i < SHADE_CAUSTIC_COUNT; i++) {
+		float4 w = SHADE_CAUSTIC_K[i];
+		float3 a = SHADE_CAUSTIC_A[i];
+		float th = w.z * dot(w.xy, x) + w.w * t + a.z;
+		float c;
+		float s = sincos(th, c);
+		half e = exp2(half(s - 1.0) * 1.442695h);
+		half q = half(a.x) * half(c * c - s) * e;
+		half2 wd = half2(w.xy);
+		hs += q * half3(wd.x * wd.x, wd.y * wd.y, wd.x * wd.y);
+		x -= w.xy * (c * float(e) * a.y);
+	}
+	float det = (1.0 + kk * float(hs.x)) * (1.0 + kk * float(hs.y)) - kk * kk * float(hs.z) * float(hs.z);
+	return min(1.0 / max(abs(det), 0.18), 4.0);
+}
+
+static inline float2 shadeCausticLod(float footprint) {
+	return float2(1.0 - 0.7 * smoothstep(0.04, 0.16, footprint), 1.0 - smoothstep(0.16, 0.32, footprint));
+}
+
+struct ShadeWaterHead {
+	float4 still, flow, state, tune;
+};
 
 constant float2 SHADE_VOGEL[16] = {
 	float2(0.1768, 0.0000), float2(-0.2263, 0.2072), float2(0.0388, -0.3934), float2(0.2990, 0.3399),
@@ -149,9 +206,12 @@ static half shadeShadow2(depth2d_array<float> map, sampler cmp, constant ShadeFr
 	float m0 = max(abs(c.x), abs(c.y));
 	if (c.z <= 0.0 || c.z >= 1.0) m0 = 2.0;
 	float nearVis = 1.0;
-	if (m0 < 1.0 && length(p) > SHADE_PCSS_FAR) {
-		float mm;
-		nearVis = shadeShadowCascade(map, cmp, 0u, f.shadowViewProj[0], p, dir * f.cascadeSplits.z, texelUv, 0.75, mm);
+	float p2 = dot(p, p);
+	if (m0 < 1.0 && p2 > SHADE_PCSS_FAR * SHADE_PCSS_FAR) {
+		float2 uv = shadeShadowUV(c.xyz);
+		float h = 0.75 * texelUv;
+		nearVis = (map.sample_compare(cmp, uv + float2(-h, -h), 0u, c.z) + map.sample_compare(cmp, uv + float2(h, -h), 0u, c.z)
+			+ map.sample_compare(cmp, uv + float2(-h, h), 0u, c.z) + map.sample_compare(cmp, uv + float2(h, h), 0u, c.z)) * 0.25;
 		if (m0 < 0.85) return half(nearVis);
 	} else if (m0 < 1.0) {
 		float2 uv = shadeShadowUV(c.xyz);
@@ -164,8 +224,8 @@ static half shadeShadow2(depth2d_array<float> map, sampler cmp, constant ShadeFr
 #else
 		float rot = shadeNoise(pixel, 0) * 6.2831853;
 #endif
-		float2 cs = float2(cos(rot), sin(rot));
-		float2x2 R = float2x2(cs.x, cs.y, -cs.y, cs.x);
+		float csX, csY = sincos(rot, csX);
+		float2x2 R = float2x2(csX, csY, -csY, csX);
 		constexpr sampler pt(filter::nearest, address::clamp_to_edge);
 		float2 o = R * float2(0.7, 0.25) * searchTex * texelUv;
 		float4 d0 = map.gather(pt, uv + o, 0u);
@@ -174,20 +234,31 @@ static half shadeShadow2(depth2d_array<float> map, sampler cmp, constant ShadeFr
 		float count = dot(b0 + b1, float4(1.0));
 		if (count > 0.0) {
 			float zb = (dot(d0, b0) + dot(d1, b1)) / count;
-			float wTex = clamp((zb - c.z) * zBlocks * tanSun / blocksPerTexel, 0.6, searchTex);
-			float s = 0.0;
-			for (int i = 0; i < SHADE_PCSS_TAPS; i++) s += map.sample_compare(cmp, uv + R * SHADE_VOGEL8[i] * (wTex * texelUv), 0u, c.z);
-			s *= 1.0 / float(SHADE_PCSS_TAPS);
+			float minTex = min(L.look2b.w / blocksPerTexel, searchTex);
+			float wTex = clamp((zb - c.z) * zBlocks * tanSun / blocksPerTexel, max(0.6, minTex), searchTex);
 			float k = clamp(2.0 / wTex, 1.0, 3.0);
-			nearVis = saturate((s - 0.5) * k + 0.5);
+			if (p2 > (SHADE_PCSS_FAR - 6.0) * (SHADE_PCSS_FAR - 6.0)) {
+				float tentT = smoothstep(SHADE_PCSS_FAR - 6.0, SHADE_PCSS_FAR, sqrt(p2));
+				wTex = mix(wTex, 0.75, tentT);
+				k = mix(k, 1.0, tentT);
+			}
+			float wt = wTex * texelUv;
+			float s = map.sample_compare(cmp, uv + R * SHADE_VOGEL8[0] * wt, 0u, c.z)
+				+ map.sample_compare(cmp, uv + R * SHADE_VOGEL8[4] * wt, 0u, c.z)
+				+ map.sample_compare(cmp, uv + R * SHADE_VOGEL8[6] * wt, 0u, c.z);
+			if (count >= 8.0 && s <= 0.0) {
+				nearVis = 0.0;
+			} else {
+				s += map.sample_compare(cmp, uv + R * SHADE_VOGEL8[1] * wt, 0u, c.z)
+					+ map.sample_compare(cmp, uv + R * SHADE_VOGEL8[2] * wt, 0u, c.z)
+					+ map.sample_compare(cmp, uv + R * SHADE_VOGEL8[3] * wt, 0u, c.z)
+					+ map.sample_compare(cmp, uv + R * SHADE_VOGEL8[5] * wt, 0u, c.z)
+					+ map.sample_compare(cmp, uv + R * SHADE_VOGEL8[7] * wt, 0u, c.z);
+				s *= 1.0 / float(SHADE_PCSS_TAPS);
+				nearVis = saturate((s - 0.5) * k + 0.5);
+			}
 		} else {
 			nearVis = map.sample_compare(cmp, uv, 0u, c.z);
-		}
-		float lp = length(p);
-		if (lp > SHADE_PCSS_FAR - 6.0) {
-			float mt;
-			float tent = shadeShadowCascade(map, cmp, 0u, f.shadowViewProj[0], p, dir * f.cascadeSplits.z, texelUv, 0.75, mt);
-			nearVis = mix(nearVis, tent, smoothstep(SHADE_PCSS_FAR - 6.0, SHADE_PCSS_FAR, lp));
 		}
 		if (m0 < 0.85) return half(nearVis);
 	}
@@ -200,11 +271,14 @@ static half shadeShadow2(depth2d_array<float> map, sampler cmp, constant ShadeFr
 static inline float shadeLayerDepth(float yc, float dy, float t, float y0, float H) {
 	float y1 = yc + dy * t;
 	float lo = min(yc, y1), hi = max(yc, y1);
-	if (hi - lo < 1e-3 * max(t, 1.0)) return t * exp(-max(0.5 * (yc + y1) - y0, 0.0) / H);
-	float below = clamp(y0 - lo, 0.0, hi - lo);
+	if (hi <= y0) return t;
+	float invH2 = -1.44269504 / H;
+	float span = hi - lo;
+	if (span < 1e-3 * max(t, 1.0)) return t * exp2(max(0.5 * (yc + y1) - y0, 0.0) * invH2);
+	float below = max(y0 - lo, 0.0);
 	float a = max(lo, y0);
-	float above = hi > a ? H * (exp(-(a - y0) / H) - exp(-(hi - y0) / H)) : 0.0;
-	return (below + above) * t / (hi - lo);
+	float above = H * (exp2((a - y0) * invH2) - exp2((hi - y0) * invH2));
+	return (below + above) * (t / span);
 }
 
 static inline float3 shadeHazeTransmittance(float3 p, constant ShadeFrame &f, constant ShadeLook &L) {
@@ -238,9 +312,14 @@ static float3 shadeHazeInscatterFrom(float3 p, float yc, constant ShadeFrame &f,
 	float glow = 1.0 + L.fogMisc.w;
 	float aM = L.fogM.w;
 	float3 sR = (E * phR + sky) * (1.0 / (1.0 - 0.5));
-	float3 sM = (E * phM * glow + sky) * aM / (1.0 - 0.5 * aM);
+	// (1.2.9, mcopt.shade.mistSun, ShadeLook.user4.w; 1 = before) the mist's sunlit part times a multiple-scattering gain: Photon's
+	// air fog sums four octaves of the sun's scattering (1 + 1/2 + 1/4 + 1/8 = 1.875), so its low-sun mist is warm and sun-coloured,
+	// where ours was mostly the sky's blue-grey ambient. Adapted from Photon Shaders by Benjamin Stott ("sixthsurge"), MIT License,
+	// commit 26c2906e (LICENSES/MIT-Photon.txt): include/fog/air_fog_vl.glsl (the multiple scattering loop's total)
+	float msGain = L.user4.w > 0.0 ? L.user4.w : 1.0;
+	float3 sM = (E * phM * glow * msGain + sky) * aM / (1.0 - 0.5 * aM);
 	float3 w = (1.0 - T) / max(tau, 1e-6);
-	Ssun = w * E * (tauR * (phR * 2.0) + tauM * (phM * glow * aM / (1.0 - 0.5 * aM)));
+	Ssun = w * E * (tauR * (phR * 2.0) + tauM * (phM * glow * msGain * aM / (1.0 - 0.5 * aM)));
 	float cave = (1.0 - airSun) * L.eye.x * f.ambientBlock.w;
 	return w * (tauR * sR + tauM * sM) + (1.0 - T) * cave;
 }
@@ -256,8 +335,7 @@ static float3 shadeHazeInscatter(float3 p, constant ShadeFrame &f, constant Shad
 }
 
 static float3 shadeFogAir2(float3 radiance, float3 p, float vanillaFog, float chunkFade, texture2d<half> lut, sampler s,
-                           constant ShadeFrame &f, constant ShadeLook &L, constant ShadeResources *R = nullptr) {
-	if (shadeSoft(L)) return shadeSoftFog(radiance, p, chunkFade, f, L); // Russet: the Soft look's
+                           constant ShadeFrame &f, constant ShadeLook &L, constant ShadeResources *R = nullptr, bool leanFog = false) {
 	if (!shadeFeature(L, SHADE_FEATURE_HAZE)) return shadeFogAir(radiance, p, vanillaFog, lut, s, f);
 	float d = length(p);
 	float3 v = p / max(d, 1e-4);
@@ -267,6 +345,20 @@ static float3 shadeFogAir2(float3 radiance, float3 p, float vanillaFog, float ch
 	if (smoothAir) ap *= shadeAirSky(L);
 	float apMix = smoothAir ? ap * 0.6 * smoothstep(0.002, 0.004, ap) : (ap > 0.002 ? ap * 0.6 : 0.0);
 	if (shadeCloudDev(L, SHADE_CLOUD_DEV_NO_AP)) apMix = 0.0;
+	if (leanFog) {
+		if (apMix > 0.0) {
+			float3 skyBehind = shadeSkyLookup(float3(v.x, max(v.y, 0.0), v.z), lut, s, f);
+			radiance = mix(radiance, skyBehind, apMix);
+		}
+#ifndef MCOPT_HDR
+		if (air && (smoothAir || d > 2.0)) {
+			float3 T;
+			float3 S = shadeHazeInscatter(p, f, L, 1.0, T);
+			radiance = radiance * T + S;
+		}
+#endif
+		return radiance;
+	}
 	float3 skyBehind = float3(0.0);
 	float edge = 0.0;
 	if (air) {
@@ -288,14 +380,44 @@ static float3 shadeFogAir2(float3 radiance, float3 p, float vanillaFog, float ch
 			if (!shadeCloudDev(L, SHADE_CLOUD_DEV_OLD_FOG)) {
 				if (shadeCloudDev(L, SHADE_CLOUD_DEV_EARLY_FOG)) {
 					wc *= smoothstep(0.015, 0.035, max(ap * 0.6, edge));
-				} else {
+				} else if (edge > 0.002 || L.user4.z <= 1.5) {
 					float late = saturate(edge * 3.333333 - 2.333333);
-					wc *= late * late;
+					float lateW;
+					if (L.user4.z > 1.5) {
+						float3 ld = f.lightDirWorld.xyz;
+						lateW = (1.0 - smoothstep(0.26, 0.5, ld.y)) *
+							smoothstep(-0.2, 0.5, dot(v.xz, ld.xz) * rsqrt(max(dot(v.xz, v.xz) * dot(ld.xz, ld.xz), 1e-8)));
+					} else {
+						lateW = L.user4.z > 0.5 ? 0.0 : 1.0;
+					}
+					float earlyW = L.user4.z > 1.5 ? smoothstep(0.002, 0.03, edge) : smoothstep(0.015, 0.035, max(ap * 0.6, edge));
+					wc *= mix(earlyW, late * late, lateW);
+				} else {
+					wc = 0.0;
 				}
 			}
 			if (shadeCloudDev(L, SHADE_CLOUD_DEV_NO_FOG)) wc = 0.0;
 			if (wc > 0.0) {
 				float4 cl = shadeCloudsScreen(v, L, R->cloudScreen);
+				if (L.user4.z > 2.5) {
+					float sharp = smoothstep(0.75, 1.0, edge);
+					if (sharp < 1.0) {
+						float4 soft;
+						if (L.clouds1.x > 0.5 && v.y > 0.03) {
+							soft = shadeCloudsDome(v, L, R->cloudDome);
+						} else {
+							float4 cc = L.viewProjNoJitter * float4(v, 0.0);
+							float2 cuv = cc.w > 1e-4 ? saturate(cc.xy / cc.w * 0.5 + 0.5) : float2(0.5);
+							constexpr sampler lin(filter::linear, address::clamp_to_edge, coord::normalized);
+							const float2 off = float2(0.045, 0.045);
+							soft = 0.25 * (float4(R->cloudScreen.sample(lin, cuv + off, level(0.0)))
+								+ float4(R->cloudScreen.sample(lin, cuv + float2(off.x, -off.y), level(0.0)))
+								+ float4(R->cloudScreen.sample(lin, cuv + float2(-off.x, off.y), level(0.0)))
+								+ float4(R->cloudScreen.sample(lin, cuv - off, level(0.0))));
+						}
+						cl = mix(soft, cl, sharp);
+					}
+				}
 				skyBehind = skyBehind * mix(1.0, cl.a, wc) + cl.rgb * wc;
 			}
 		}
@@ -327,9 +449,10 @@ static inline float3 shadeAerialSunGlow(float3 p, texture2d<half> lut, sampler s
 }
 
 static inline float3 shadeBlackbody(float kelvin) {
-	const float3 lam = float3(610e-9, 550e-9, 465e-9);
-	float3 e = exp(1.4388e-2 / (lam * kelvin)) - 1.0;
-	float3 b = 1.0 / (lam * lam * lam * lam * lam * e);
+	const float3 kLog = float3(34028.05, 37740.20, 44638.94);
+	const float3 wLam = float3(0.594726, 1.000000, 2.313734);
+	float3 e = exp2(kLog / kelvin) - 1.0;
+	float3 b = wLam / e;
 	b /= max(dot(b, float3(0.2126, 0.7152, 0.0722)), 1e-30);
 	return mix(float3(1.0), b, 0.55);
 }
@@ -343,25 +466,33 @@ static float3 shadeStars(float3 s, float airmass, float time, float sigmaCells) 
 	const float N = 420.0;
 	float2 cell = (uv * 0.5 + 0.5) * N;
 	float2 base = floor(cell - 0.5);
+	float sig2 = sigmaCells * sigmaCells;
+	float maxR2 = 9.0 * sig2;
+	float inv2Sig2 = -0.72134752 / sig2;
+	float t7 = time * 7.0;
+	float twAmp = 0.35 * min(airmass, 4.0);
+	uint faceSalt = shadeHash(face * 0xcb1ab31fu ^ 0x5bd1e995u);
 	float3 sum = float3(0.0);
 	for (int j = 0; j < 4; j++) {
 		int2 c = int2(base) + int2(j & 1, j >> 1);
-		uint h = shadeHash3(int3(c, int(face)), 0x5bd1e995u);
+		float2 dc = max(abs(cell - (float2(c) + 0.5)) - 0.3, 0.0);
+		if (dot(dc, dc) > maxR2) continue;
+		uint h = shadeHash(uint(c.x) * 0x8da6b343u ^ shadeHash(uint(c.y) * 0xd8163841u ^ faceSalt));
 		if (shadeHash01(h) > 0.07) continue;
 		float2 pos = float2(c) + 0.2 + 0.6 * float2(shadeHash01(h ^ 0x68e31da4u), shadeHash01(h ^ 0xb5297a4du));
 		float2 dd = cell - pos;
 		float r2 = dot(dd, dd);
-		float sig2 = sigmaCells * sigmaCells;
-		if (r2 > 9.0 * sig2) continue;
+		if (r2 > maxR2) continue;
 		float mag = -1.0 + 7.5 * pow(shadeHash01(h ^ 0x1b56c4e9u), 0.45);
 		float flux = exp2(-1.328771 * mag);
 		float pick = shadeHash01(h ^ 0x7f4a7c15u);
-		float kelvin = pick < 0.55 ? mix(3200.0, 5200.0, pick / 0.55) : pick < 0.9 ? mix(5200.0, 7500.0, (pick - 0.55) / 0.35)
-			: mix(7500.0, 15000.0, (pick - 0.9) / 0.1);
-		float ph = shadeHash01(h ^ 0x2545f491u) * 64.0;
-		float tw0 = shadeHash01(h ^ uint(floor(time * 7.0 + ph))), tw1 = shadeHash01(h ^ uint(floor(time * 7.0 + ph) + 1.0));
-		float twinkle = 1.0 + 0.35 * min(airmass, 4.0) * (mix(tw0, tw1, fract(time * 7.0 + ph)) - 0.5);
-		sum += shadeBlackbody(kelvin) * (flux * twinkle * exp(-0.5 * r2 / sig2));
+		float kelvin = pick < 0.55 ? mix(3200.0, 5200.0, pick * (1.0 / 0.55)) : pick < 0.9 ? mix(5200.0, 7500.0, (pick - 0.55) * (1.0 / 0.35))
+			: mix(7500.0, 15000.0, (pick - 0.9) * 10.0);
+		float ph = t7 + shadeHash01(h ^ 0x2545f491u) * 64.0;
+		float pf = floor(ph);
+		float tw0 = shadeHash01(h ^ uint(pf)), tw1 = shadeHash01(h ^ uint(pf + 1.0));
+		float twinkle = 1.0 + twAmp * (mix(tw0, tw1, ph - pf) - 0.5);
+		sum += shadeBlackbody(kelvin) * (flux * twinkle * exp2(r2 * inv2Sig2));
 	}
 	return sum;
 }
@@ -417,20 +548,22 @@ static float3 shadeSkyRadiance2(float3 dir, texture2d<half> lut, sampler s, cons
 		float aureole = (shadeHG(cosA, 0.85) - shadeHG(cosA, 0.6)) * 0.35 * f.atmosphere.z * (1.0 - 0.7 * rain);
 		sky += sunLight * max(aureole, 0.0) * above;
 		float rs = L.sunGeom.y;
-		float ang = acos(clamp(cosA, -1.0, 1.0));
-		float rho = ang / rs;
-		if (rho < 1.3) {
-			float w = 1.5 * pixelAngle / rs;
-			float mu = sqrt(saturate(1.0 - rho * rho));
-			float3 u = float3(0.40, 0.55, 0.70), v = float3(0.25, 0.20, 0.12);
-			float3 I = 1.0 - u * (1.0 - mu) - v * (1.0 - mu) * (1.0 - mu);
-			float edge = smoothstep(1.0 + w, 1.0 - w, rho);
-			sky += sunLight * (160.0 * (1.0 - 0.9 * rain)) * I * edge * above;
+		if (cosA > 0.99 && L.user4.y < 0.5) {
+			float ang = acos(clamp(cosA, -1.0, 1.0));
+			float rho = ang / rs;
+			if (rho < 1.3) {
+				float w = 1.5 * pixelAngle / rs;
+				float mu = sqrt(saturate(1.0 - rho * rho));
+				float3 u = float3(0.40, 0.55, 0.70), v = float3(0.25, 0.20, 0.12);
+				float3 I = 1.0 - u * (1.0 - mu) - v * (1.0 - mu) * (1.0 - mu);
+				float edge = smoothstep(1.0 + w, 1.0 - w, rho);
+				sky += sunLight * (160.0 * (1.0 - 0.9 * rain)) * I * edge * above;
+			}
 		}
 	}
 	bool procedural = shadeFeature(L, SHADE_FEATURE_STARS);
 	float night = L.night.x;
-	if (procedural && (night > 0.0 || dot(dir, f.moonDirWorld.xyz) > 0.999)) {
+	if (procedural && dir.y > -0.03 && (night > 0.0 || dot(dir, f.moonDirWorld.xyz) > 0.999)) {
 		float3 st = float3(dot(L.celestial[0].xyz, dir), dot(L.celestial[1].xyz, dir), dot(L.celestial[2].xyz, dir));
 		float clear = (1.0 - rain) * above;
 		float airmass = 1.0 / max(dir.y, 0.05);
@@ -439,7 +572,7 @@ static float3 shadeSkyRadiance2(float3 dir, texture2d<half> lut, sampler s, cons
 		if (night > 0.0 && clear > 0.0) {
 			float sigma = clamp(0.7 * pixelAngle / (1.5707963 / 420.0), 0.25, 0.8);
 			float3 stars = shadeStars(st, airmass, f.time.y, sigma);
-			float3 mw = shadeMilkyWay(st, milkyWay) * L.night.y;
+			float3 mw = L.night.y > 0.001 ? shadeMilkyWay(st, milkyWay) * L.night.y : float3(0.0);
 			behind = (stars * 0.9 + mw) * (night * clear * ext);
 		}
 		float cover = 0.0;

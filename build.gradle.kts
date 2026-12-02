@@ -295,8 +295,7 @@ tasks.jar {
     from(files("LICENSE", "NOTICE")) {
         into("licenses/russet")
     }
-    from(files("renderer/LICENSE", "renderer/NOTICE", "renderer/LICENSES/MIT-Photon.txt", "renderer/LICENSES/MIT-Mellow.txt",
-        "renderer/LICENSES/MIT-glsl-tone-map.txt")) {
+    from(files("renderer/LICENSE", "renderer/NOTICE", "renderer/LICENSES/MIT-Photon.txt")) {
         into("licenses/mcopt")
     }
     from(files("rain/LICENSE", "rain/NOTICE")) {

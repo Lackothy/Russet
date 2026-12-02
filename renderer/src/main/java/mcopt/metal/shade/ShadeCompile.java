@@ -186,8 +186,8 @@ public final class ShadeCompile {
 		List<Map.Entry<String, Runnable>> w = new ArrayList<>();
 		w.add(Map.entry("sky LUT", () -> warm(ctx, ShadeMsl.lut(), new Pso("shade_lut_vs", "shade_lut_fs", ShadeRender.RGBA16F, ShadeRender.BLEND_NONE))));
 		if (ShadeConfig.HDR) {
-			List<Pso> post = new ArrayList<>(List.of(Pso.fullScreen("shade_bloom_down0", ShadeRender.RGBA16F), Pso.fullScreen("shade_bloom_down", ShadeRender.RGBA16F),
-				Pso.fullScreen("shade_bloom_up", ShadeRender.RGBA16F), Pso.fullScreen("shade_final", ShadeRender.RGBA8), Pso.fullScreen("shade_final_lean", ShadeRender.RGBA8),
+			List<Pso> post = new ArrayList<>(List.of(Pso.fullScreen("shade_bloom_down0", ShadeRender.RG11B10F), Pso.fullScreen("shade_bloom_down", ShadeRender.RG11B10F),
+				Pso.fullScreen("shade_bloom_up", ShadeRender.RG11B10F), Pso.fullScreen("shade_final", ShadeRender.RGBA8), Pso.fullScreen("shade_final_lean", ShadeRender.RGBA8),
 				Pso.fullScreen("shade_upscale", ShadeRender.RGBA8)));
 			if (mcopt.metal.shade.dims.DimsConfig.DIMS || mcopt.metal.shade.dims.DimsConfig.MEDIA) post.add(Pso.fullScreen("shade_final_dims", ShadeRender.RGBA8));
 			post.addAll(List.of(Pso.fullScreen("shade_bridge_encode", ShadeRender.RGBA8), Pso.fullScreen("shade_bridge_decode", ShadeConfig.HDR_FORMAT),
@@ -204,10 +204,15 @@ public final class ShadeCompile {
 		if (mcopt.metal.shade.clouds.CloudConfig.ENABLED) w.add(Map.entry("clouds", () -> mcopt.metal.shade.clouds.CloudConfig.warmUp(ctx)));
 		if (mcopt.metal.shade.water.ShadeWater.ON && (mcopt.metal.shade.water.ShadeWater.SSR || mcopt.metal.shade.water.ShadeWater.BAKE)) {
 			List<Pso> water = new ArrayList<>();
-			if (mcopt.metal.shade.water.ShadeWater.SSR) water.add(Pso.fullScreen("shade_water_hz_fs", ShadeRender.R32F));
+			if (mcopt.metal.shade.water.ShadeWater.SSR && mcopt.metal.shade.water.ShadeWater.SSR_EXACT) {
+				water.add(Pso.fullScreen("shade_water_pyr_fs", ShadeRender.RG16F));
+				water.add(Pso.fullScreen("shade_water_pyr2_fs", ShadeRender.RG16F));
+			} else if (mcopt.metal.shade.water.ShadeWater.SSR) water.add(Pso.fullScreen("shade_water_hz_fs", ShadeRender.R32F));
+			if (mcopt.metal.shade.water.ShadeWater.PANO && mcopt.metal.shade.taa.TaaConfig.ENABLED) water.add(Pso.fullScreen("shade_water_pano_fs", ShadeRender.RGBA16F));
 			if (mcopt.metal.shade.water.ShadeWater.BAKE) {
 				water.add(Pso.fullScreen("shade_water_bake_fs", ShadeRender.RGBA16F));
 				if (mcopt.metal.shade.water.ShadeWater.DETAIL) water.add(Pso.fullScreen("shade_water_bake_detail_fs", ShadeRender.RGBA16F));
+				if (mcopt.metal.shade.water.ShadeWater.SWELL_CODE) water.add(Pso.fullScreen("shade_water_bake_swell_fs", ShadeRender.RGBA16F));
 			}
 			w.add(Map.entry("water", () -> warm(ctx, mcopt.metal.shade.water.ShadeWater.librarySource(), water.toArray(Pso[]::new))));
 		}
@@ -215,7 +220,7 @@ public final class ShadeCompile {
 			w.add(Map.entry("weather noise", () -> warm(ctx, mcopt.metal.shade.weather.ShadeWeather.noiseSource(), Pso.fullScreen("shade_wx_noise_fs", ShadeRender.RG16F))));
 		}
 		if (ShadeConfig.HDR && mcopt.metal.shade.dims.DimsConfig.AURORA != 0 && !"false".equals(System.getProperty("mcopt.shade.aurora.half"))) {
-			w.add(Map.entry("aurora", () -> warm(ctx, mcopt.metal.shade.dims.ShadeAurora.source(), Pso.fullScreen("shade_aurora_pass", ShadeRender.RGBA16F))));
+			w.add(Map.entry("aurora", () -> warm(ctx, mcopt.metal.shade.dims.ShadeAurora.source(), Pso.fullScreen("shade_aurora_pass", ShadeRender.RG11B10F))));
 		}
 		return w;
 	}

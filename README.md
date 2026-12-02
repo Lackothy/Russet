@@ -25,7 +25,7 @@ Quality of life:
 On an Apple silicon Mac (M1 or newer) with macOS 26 or later:
 
 - A Metal renderer with its own terrain drawing and culling, from [mcopt](https://github.com/noahdunnagan/mcopt)
-- Russet Shaders, optional shaders drawn in Metal, built on [Metal Shaders](https://github.com/GaelQuinta/minecraft-metal-shaders): shadows, volumetric clouds, reflective water and soft light, in the Nether and the End too
+- Russet Shaders, optional shaders drawn in Metal, from [Metal Shaders](https://github.com/GaelQuinta/minecraft-metal-shaders) 2.0.1: shadows, god rays, volumetric clouds, reflective water and coloured light, with looks of their own for the Nether and the End. Under them the potion effect sprites, cave dust and lightning glow, desert dust glows like embers, and particles and mobs light up with each lightning strike
 - Optional far terrain past your render distance
 - Render scale through MetalFX, with the HUD left sharp
 - See-through blocks skipped when they're hidden behind solid ones
@@ -111,7 +111,6 @@ the jar.
 
 - [mcopt](https://github.com/noahdunnagan/mcopt) by Noah Dunnagan, the Metal renderer
 - [Metal Shaders](https://github.com/GaelQuinta/minecraft-metal-shaders) by Gael Quintanilla and contributors, the shaders
-- [Mellow](https://modrinth.com/shader/mellow) by TheCMK (MIT), whose sky, light, fog and colours Russet Shaders are ported from, with its Uchimura tone curve from [glsl-tone-map](https://github.com/dmnsgn/glsl-tone-map) by Damien Seguin (MIT)
 - [Reese's Sodium Options](https://github.com/FlashyReese/reeses-sodium-options) by FlashyReese, the video settings
 - [Particle Rain](https://github.com/PigCart/particle-rain) by pigcart, the weather particles
 - [Enhanced Attack Indicator](https://github.com/Minenash/Enhanced-Attack-Indicator) by Minenash, the attack indicator

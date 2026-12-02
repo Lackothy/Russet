@@ -1,5 +1,5 @@
-// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs; in the End under the
-// Soft style, from its light (ShadeSoft.endShadows); made again when the map's or the coloured shadows' size changes (reread).
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs; made again when the
+// map's or the coloured shadows' size changes (reread).
 // Copyright 2026 mcopt-shade contributors. Licensed under the Apache License, Version 2.0 (LICENSE).
 package mcopt.metal.shade.shadow;
 
@@ -59,6 +59,11 @@ public final class ShadowPass {
 	private final float[] backMatrix = new float[16];
 	private int backPart = -1;
 	private long backLightKey;
+	private int farSeamSerial = Integer.MIN_VALUE, backSeamSerial;
+	private final float[] ownPlanesScratch = new float[8];
+	private final Matrix4f ownMatScratch = new Matrix4f();
+	private final org.joml.Vector4f ownPlaneScratch = new org.joml.Vector4f();
+	private final int[] zeroArea = new int[2];
 	private int farMode;
 	private int farPartNow;
 	private boolean spreadReady, spreadFailed;
@@ -219,8 +224,7 @@ public final class ShadowPass {
 		SkyRenderState sky = mc.gameRenderer.gameRenderState().levelRenderState.skyRenderState;
 		if (sky.skybox == DimensionType.Skybox.NONE) return;
 		if (sky.skybox == DimensionType.Skybox.END) {
-			if (mcopt.metal.shade.ShadeSoft.DIMS ? !mcopt.metal.shade.ShadeSoft.endShadows()
-				: !mcopt.metal.shade.dims.DimsConfig.endShadows() || mcopt.metal.shade.dims.ShadeDims.paused()) return;
+			if (!mcopt.metal.shade.dims.DimsConfig.endShadows() || mcopt.metal.shade.dims.ShadeDims.paused()) return;
 			float[] e = mcopt.metal.shade.dims.ShadeDims.endLight();
 			this.light[0] = e[0];
 			this.light[1] = e[1];
@@ -228,7 +232,7 @@ public final class ShadowPass {
 			this.lightIsMoon = false;
 			this.lightKey = 0x456e64L;
 		} else {
-			this.chooseLight(sky.sunAngle, sky.moonAngle);
+			this.chooseLight(mcopt.metal.shade.SunClock.angle(sky.sunAngle, 0), mcopt.metal.shade.SunClock.angle(sky.moonAngle, 1));
 		}
 		double x = cam.pos.x, y = cam.pos.y, z = cam.pos.z;
 		this.camX = x;
@@ -255,23 +259,35 @@ public final class ShadowPass {
 		this.farMode = 0;
 		boolean lightJump = spread ? far.z[0] * this.light[0] + far.z[1] * this.light[1] + far.z[2] * this.light[2] < SPREAD_LIGHT_COS
 			: this.farLightKey != this.lightKey;
+		mcopt.metal.own.OwnTerrain ownT = mcopt.metal.own.OwnTerrain.get();
+		int seam = ownT != null ? ownT.seamSerial() : (int) this.frames;
 		if (!far.valid || moved || lightJump || !spread && this.framesSinceFar >= ShadowConfig.FAR_EVERY - 1) {
 			far.fit(this.light, x, y, z, dist, res, FAR_BACK, DEPTH_FRONT, CASTER_REACH);
 			this.farMode = 1;
 			this.backPart = -1;
+			this.backSeamSerial = seam;
 		} else if (spread) {
 			if (this.backPart < 0) {
-				this.farBack.fit(this.light, x, y, z, dist, res, FAR_BACK, DEPTH_FRONT, CASTER_REACH);
-				this.backPart = 0;
-				this.backLightKey = this.lightKey;
+				boolean farNeed = this.farLightKey != this.lightKey
+					|| dx * dx + dy * dy + dz * dz > (dist / 32.0) * (dist / 32.0)
+					|| seam != this.farSeamSerial
+					|| this.framesSinceFar >= 45;
+				if (farNeed) {
+					this.farBack.fit(this.light, x, y, z, dist, res, FAR_BACK, DEPTH_FRONT, CASTER_REACH);
+					this.backPart = 0;
+					this.backLightKey = this.lightKey;
+					this.backSeamSerial = seam;
+				}
 			}
-			this.farPartNow = this.backPart;
-			if (this.backPart >= ShadowConfig.FAR_EVERY - 1) {
-				far.copyFrom(this.farBack);
-				this.farMode = 3;
-			} else {
-				this.farMode = 2;
-				this.farBack.matrix(x, y, z, this.backMatrix, 0);
+			if (this.backPart >= 0) {
+				this.farPartNow = this.backPart;
+				if (this.backPart >= ShadowConfig.FAR_EVERY - 1) {
+					far.copyFrom(this.farBack);
+					this.farMode = 3;
+				} else {
+					this.farMode = 2;
+					this.farBack.matrix(x, y, z, this.backMatrix, 0);
+				}
 			}
 		}
 		this.draw[1] = this.farMode != 0;
@@ -280,12 +296,11 @@ public final class ShadowPass {
 		this.prepared = true;
 	}
 
-	private void chooseLight(float sunAngle, float moonAngle) {
-		double step = Math.toRadians(ShadowConfig.SUN_STEP_DEGREES);
-		double sun = quantize(sunAngle, step), moon = quantize(moonAngle, step);
+	private void chooseLight(double sunAngle, double moonAngle) {
 		boolean useMoon = Math.cos(sunAngle) * Math.cos(Math.toRadians(mcopt.metal.shade.Shade.SUN_TILT)) < -0.06;
-		double a = useMoon ? moon : sun;
-		double[] d = new double[3];
+		double raw = useMoon ? moonAngle : sunAngle;
+		double a = quantize(raw, this.sunStep(raw));
+		double[] d = this.dirScratch;
 		mcopt.metal.shade.Shade.celestial(a, d);
 		double lx = d[0], ly = d[1], lz = d[2];
 		if (ly < MIN_ELEVATION) {
@@ -312,6 +327,18 @@ public final class ShadowPass {
 		this.cascades[1].valid = false;
 		this.backPart = -1;
 		this.draw[0] = this.draw[1] = false;
+	}
+
+	private final double[] dirScratch = new double[3];
+
+	private double sunStep(double angle) {
+		double base = Math.toRadians(ShadowConfig.SUN_STEP_DEGREES);
+		if (base <= 0 || !ShadowConfig.sunStepAdaptive()) return base;
+		mcopt.metal.shade.Shade.celestial(angle, this.dirScratch);
+		double s = Math.max(Math.abs(this.dirScratch[1]), MIN_ELEVATION), allowed = 0.01 * s * s;
+		int n = 0;
+		while (n < 8 && base / (1 << n) > allowed) n++;
+		return base / (1 << n);
 	}
 
 	private static double quantize(double angle, double step) {
@@ -400,14 +427,14 @@ public final class ShadowPass {
 			}
 			this.ownReady = 1;
 		}
-		float[] planes = new float[8];
+		float[] planes = this.ownPlanesScratch;
 		try (MemoryStack s = MemoryStack.stackPush()) {
 			long at = s.nmalloc(16, 32);
 			this.depthPlanes(this.castCascades[c], at);
 			for (int i = 0; i < 8; i++) planes[i] = MemoryUtil.memGetFloat(at + i * 4L);
 		}
 		int part = c == 1 && this.casters.farPart >= 0 ? this.casters.farPart : -1;
-		if (!own.shadowCull(c, new org.joml.Matrix4f().set(matrix), (float) this.light[0], (float) this.light[1], (float) this.light[2], planes, part,
+		if (!own.shadowCull(c, this.ownMatScratch.set(matrix), (float) this.light[0], (float) this.light[1], (float) this.light[2], planes, part,
 			this.casters.farParts)) return 0;
 		long[] b = own.shadowBuffers(c);
 		long d = stack.ncalloc(16, OWN_DRAW_BYTES, 1);
@@ -442,7 +469,7 @@ public final class ShadowPass {
 	private long ownTint(MemoryStack stack) {
 		mcopt.metal.own.OwnTerrain own = mcopt.metal.own.OwnTerrain.get();
 		long handle = mcopt.metal.shade.terrain.ShadeTerrain.ownHandle();
-		if (own == null || handle == 0 || this.ownReady != 1 || this.ownTintReady < 0) return 0;
+		if (own == null || handle == 0 || this.ownReady != 1 || this.ownTintReady < 0 || own.translucentSections() <= 0) return 0;
 		net.minecraft.client.renderer.ViewArea va = Minecraft.getInstance().levelRenderer.viewArea();
 		if (va == null) return 0;
 		if (this.ownTintReady == 0) {
@@ -463,8 +490,8 @@ public final class ShadowPass {
 		MemoryUtil.memPutInt(d + 24, (int) (this.ownTintPasses % OWN_TINT_RING));
 		MemoryUtil.memPutInt(d + 28, this.ownTintPasses + 1 < OWN_TINT_BACK || this.ownTintSlot(this.ownTintPasses + 1 - OWN_TINT_BACK)[5] > 0 ? 1 : 0);
 		long f = d + 32;
-		Matrix4f clip = new Matrix4f().set(java.util.Arrays.copyOfRange(this.matrices, 0, 16));
-		org.joml.Vector4f pl = new org.joml.Vector4f();
+		Matrix4f clip = this.ownMatScratch.set(this.matrices, 0);
+		org.joml.Vector4f pl = this.ownPlaneScratch;
 		int[] planes = {org.joml.Matrix4fc.PLANE_NX, org.joml.Matrix4fc.PLANE_PX, org.joml.Matrix4fc.PLANE_NY, org.joml.Matrix4fc.PLANE_PY};
 		for (int i = 0; i < 4; i++) {
 			clip.frustumPlane(planes[i], pl);
@@ -586,7 +613,7 @@ public final class ShadowPass {
 		if (this.draw[0]) EntityCasters.prepareCast(this.frames, this.camX, this.camY, this.camZ);
 		int faceMask = ShadowCasters.faceMask(this.light, ShadowConfig.ALL_FACES);
 		long t0 = ShadowConfig.STATS ? System.nanoTime() : 0;
-		boolean colour = mcopt.metal.shade.weather.ShadeWeather.colorShadows();
+		boolean colour = mcopt.metal.shade.weather.ShadeWeather.colorShadows() && !this.lightIsMoon;
 		if (this.tintMap != 0 && !colour) mcopt.metal.shade.ShadeBindings.setShadowTint(0, 1f, 1f, -1f, -1f);
 		boolean tint = this.tintMap != 0 && colour && (Integer.getInteger("mcopt.shade.dev", 0) & 16384) == 0 && !mcopt.metal.shade.weather.ShadeWeather.tintHidden();
 		int tintDev = ShadowConfig.tintDev();
@@ -608,15 +635,21 @@ public final class ShadowPass {
 			this.texture = ShadowNative.texture(this.shadow);
 		}
 		long enc = MetalBridge.enc(encoder);
-		var memory = ((FrontendCommandEncoder) RenderSystem.getDevice().createCommandEncoder()).transientMemory();
-		int regionBytes = Math.max(16, this.casters.regionCount * ShadowCasters.regionBytes());
-		GpuBufferSlice.MappedView regions = memory.allocateGpuMapped(regionBytes, 16L, GpuBuffer.USAGE_UNIFORM);
-		MemoryUtil.memCopy(this.casters.regions, MemoryUtil.memAddress(regions.data()), (long) this.casters.regionCount * ShadowCasters.regionBytes());
 		int totalChunks = 0;
 		for (int c = 0; c < CASCADES; c++) for (ShadowCasters.DrawList l : this.casters.lists[c]) totalChunks += l.count;
-		GpuBufferSlice.MappedView chunks = memory.allocateGpuMapped(Math.max(16, (long) totalChunks * ShadowCasters.chunkBytes()), 16L, GpuBuffer.USAGE_UNIFORM);
-		long chunkAt = MemoryUtil.memAddress(chunks.data());
-		long regionsHandle = MetalBridge.useBuffer(encoder, regions.slice().buffer()), chunksHandle = MetalBridge.useBuffer(encoder, chunks.slice().buffer());
+		long regionsHandle = 0, chunksHandle = 0, regionsOff = 0, chunksOff = 0, chunkAt = 0;
+		if (totalChunks > 0 || this.casters.regionCount > 0) {
+			var memory = ((FrontendCommandEncoder) RenderSystem.getDevice().createCommandEncoder()).transientMemory();
+			int regionBytes = Math.max(16, this.casters.regionCount * ShadowCasters.regionBytes());
+			GpuBufferSlice.MappedView regions = memory.allocateGpuMapped(regionBytes, 16L, GpuBuffer.USAGE_UNIFORM);
+			MemoryUtil.memCopy(this.casters.regions, MemoryUtil.memAddress(regions.data()), (long) this.casters.regionCount * ShadowCasters.regionBytes());
+			GpuBufferSlice.MappedView chunks = memory.allocateGpuMapped(Math.max(16, (long) totalChunks * ShadowCasters.chunkBytes()), 16L, GpuBuffer.USAGE_UNIFORM);
+			chunkAt = MemoryUtil.memAddress(chunks.data());
+			regionsHandle = MetalBridge.useBuffer(encoder, regions.slice().buffer());
+			chunksHandle = MetalBridge.useBuffer(encoder, chunks.slice().buffer());
+			regionsOff = regions.slice().offset();
+			chunksOff = chunks.slice().offset();
+		}
 		long atlas = blockAtlas();
 		int first = 0;
 		boolean tracing = MetalBridge.tracing(encoder);
@@ -655,8 +688,8 @@ public final class ShadowPass {
 				int load = c == 1 && this.farMode >= 2 && this.farPartNow > 0 ? 1 : 0;
 				int timer = !this.timing ? -1 : c == 0 ? 0 : this.farMode == 1 ? 1 : 2;
 				long own = this.ownDraw(stack, c, back ? this.backMatrix : java.util.Arrays.copyOfRange(this.matrices, c * 16, c * 16 + 16));
-				int gpuEncoder = ShadowNative.renderEx(enc, this.shadow, c, cascadeData, CASCADE_BYTES, chunksHandle, chunks.slice().offset(), regionsHandle,
-					regions.slice().offset(), draws, n, atlas, -ShadowConfig.BIAS_SLOPE, -8f * depthPerTexel, back ? 1 : 0, load, timer, own);
+				int gpuEncoder = ShadowNative.renderEx(enc, this.shadow, c, cascadeData, CASCADE_BYTES, chunksHandle, chunksOff, regionsHandle,
+					regionsOff, draws, n, atlas, -ShadowConfig.BIAS_SLOPE, -8f * depthPerTexel, back ? 1 : 0, load, timer, own);
 				if (c == 0 && tint) {
 					MemoryUtil.memPutFloat(cascadeData + 64, 0f);
 					long params = stack.ncalloc(16, TINT_PARAM_BYTES, 1);
@@ -670,10 +703,10 @@ public final class ShadowPass {
 					this.tintRes = lite ? 512 : mcopt.metal.shade.weather.ShadeWeather.COLOR_SHADOW_RES;
 					long ownTint = own != 0 ? this.ownTint(stack) : 0;
 					this.tintSubNow = ShadowConfig.tintSub() && nTint > 0 && (tintDev & 2) == 0 && ownTint == 0;
-					int[] area = this.tintSubNow && this.tintRect() ? this.tintSubMatrix(cascadeData, this.tintRes) : new int[2];
-					if ((tintDev & 2) == 0) {
-						ShadowNative.tintRenderEx(enc, this.shadow, cascadeData, CASCADE_BYTES, chunksHandle, chunks.slice().offset(), regionsHandle,
-							regions.slice().offset(), tintDraws, nTint, translucentAtlas, params, TINT_PARAM_BYTES, lite ? 1 : 0, this.timing ? 3 : -1, area[0], area[1],
+					int[] area = this.tintSubNow && this.tintRect() ? this.tintSubMatrix(cascadeData, this.tintRes) : this.zeroArea;
+					if ((tintDev & 2) == 0 && (nTint > 0 || ownTint != 0)) {
+						ShadowNative.tintRenderEx(enc, this.shadow, cascadeData, CASCADE_BYTES, chunksHandle, chunksOff, regionsHandle,
+							regionsOff, tintDraws, nTint, translucentAtlas, params, TINT_PARAM_BYTES, lite ? 1 : 0, this.timing ? 3 : -1, area[0], area[1],
 							ownTint);
 						if (ownTint != 0) this.ownTintEncoded();
 					}
@@ -696,6 +729,7 @@ public final class ShadowPass {
 			case 1 -> {
 				this.framesSinceFar = 0;
 				this.farLightKey = this.lightKey;
+				this.farSeamSerial = this.backSeamSerial;
 				this.statWhole++;
 			}
 			case 2 -> {
@@ -706,6 +740,7 @@ public final class ShadowPass {
 				this.backPart = -1;
 				this.framesSinceFar = 0;
 				this.farLightKey = this.backLightKey;
+				this.farSeamSerial = this.backSeamSerial;
 				this.statSwaps++;
 			}
 			default -> this.framesSinceFar++;

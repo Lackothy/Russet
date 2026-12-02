@@ -1,3 +1,4 @@
+// Modified for Russet: its entries written again after a resource reload (rewrite).
 package mcopt.metal.lod;
 
 import java.util.concurrent.ConcurrentHashMap;
@@ -19,6 +20,11 @@ final class LodPalette {
 		table = address;
 		MemoryUtil.memSet(address, 0, (long) MAX * STRIDE * 4);
 		IDS.forEach(LodPalette::write);
+	}
+
+	/** Russet: every entry written again, from looks made afresh (after a resource reload: LodColors.followModels). */
+	static synchronized void rewrite() {
+		if (table != 0) IDS.forEach(LodPalette::write);
 	}
 
 	static int id(BlockState state) {

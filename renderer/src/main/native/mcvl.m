@@ -20,7 +20,7 @@ int mc_shade_bind_compute(id<MTLComputeCommandEncoder> c);
 
 typedef struct {
 	id<MTLLibrary> lib;
-	id<MTLRenderPipelineState> march, temporal, composite, temporalFold;
+	id<MTLRenderPipelineState> march, marchAirFar, temporal, composite, temporalFold;
 	id<MTLRenderPipelineState> veilDown, veilBlurH, veilBlurV;
 	id<MTLRenderPipelineState> radial;
 	MTLPixelFormat compositeFormat;
@@ -35,6 +35,8 @@ typedef struct {
 	id<MTLTexture> lightR;
 	int radialRan;
 	int histOnly;
+	id<MTLTexture> od, odHist[2];
+	int odRan;
 	int width, height, cur, lossy;
 	id<MTLBuffer> state;
 	id<MTLCounterSampleBuffer> times;
@@ -47,24 +49,30 @@ typedef struct {
 
 #define VL_TIME_RING 4
 
-static id<MTLRenderPipelineState> pso(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *fragment, MTLPixelFormat format, int hdr,
-	char *err, int errCap) {
+static id<MTLRenderPipelineState> psoFc(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *fragment, MTLPixelFormat format, int hdr,
+	int airFar, char *err, int errCap) {
 	NSError *e = nil;
 	MTLFunctionConstantValues *fc = [[MTLFunctionConstantValues new] autorelease];
 	bool h = hdr != 0;
 	[fc setConstantValue:&h type:MTLDataTypeBool atIndex:0];
+	if (airFar) {
+		bool t = true;
+		[fc setConstantValue:&t type:MTLDataTypeBool atIndex:1];
+		[fc setConstantValue:&t type:MTLDataTypeBool atIndex:2];
+	}
 	id<MTLFunction> fs = [lib newFunctionWithName:fragment constantValues:fc error:&e];
 	if (!fs) {
 		snprintf(err, errCap, "%s: %s", fragment.UTF8String, e.localizedDescription.UTF8String);
 		return nil;
 	}
 	MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor new] autorelease];
-	pd.label = fragment;
+	pd.label = airFar ? @"vl_march_air_far" : fragment;
 	pd.vertexFunction = [[lib newFunctionWithName:@"vl_vs"] autorelease];
 	pd.fragmentFunction = [fs autorelease];
 	pd.colorAttachments[0].pixelFormat = format;
 	if ([fragment isEqualToString:@"vl_march"]) pd.colorAttachments[1].pixelFormat = MTLPixelFormatR8Unorm;
 	if ([fragment isEqualToString:@"vl_temporal_fold"]) pd.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA16Float;
+	if ([fragment isEqualToString:@"vl_march"] || [fragment isEqualToString:@"vl_temporal_fold"]) pd.colorAttachments[2].pixelFormat = MTLPixelFormatR16Float;
 	if ([fragment hasPrefix:@"vl_veil_"]) pd.colorAttachments[0].pixelFormat = MTLPixelFormatR16Float;
 	if ([fragment isEqualToString:@"vl_radial"]) pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
 	if ([fragment isEqualToString:@"vl_composite_hdr"]) {
@@ -77,6 +85,11 @@ static id<MTLRenderPipelineState> pso(id<MTLDevice> dev, id<MTLLibrary> lib, NSS
 	id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:pd error:&e];
 	if (!p) snprintf(err, errCap, "%s pipeline: %s", fragment.UTF8String, e.localizedDescription.UTF8String);
 	return p;
+}
+
+static id<MTLRenderPipelineState> pso(id<MTLDevice> dev, id<MTLLibrary> lib, NSString *fragment, MTLPixelFormat format, int hdr,
+	char *err, int errCap) {
+	return psoFc(dev, lib, fragment, format, hdr, 0, err, errCap);
 }
 
 VlState *mc_vl_new(Ctx *ctx, const char *source, int flags, char *err, int errCap) {
@@ -95,6 +108,10 @@ VlState *mc_vl_new(Ctx *ctx, const char *source, int flags, char *err, int errCa
 		s->lib = lib;
 		s->lossy = lossy;
 		s->march = pso(ctx->device, lib, @"vl_march", MTLPixelFormatRGBA16Float, hdr, err, errCap);
+		if (hdr && s->march) {
+			char eAf[256];
+			s->marchAirFar = psoFc(ctx->device, lib, @"vl_march", MTLPixelFormatRGBA16Float, 1, 1, eAf, sizeof(eAf));
+		}
 		s->temporal = s->march ? pso(ctx->device, lib, @"vl_temporal", MTLPixelFormatRGBA16Float, hdr, err, errCap) : nil;
 		if (hdr && s->temporal) {
 			s->temporalFold = pso(ctx->device, lib, @"vl_temporal_fold", MTLPixelFormatRGBA16Float, hdr, err, errCap);
@@ -154,6 +171,7 @@ void mc_vl_free(VlState *s) {
 	if (!s) return;
 	[s->lib release];
 	[s->march release];
+	[s->marchAirFar release];
 	[s->temporal release];
 	[s->composite release];
 	[s->temporalFold release];
@@ -173,6 +191,9 @@ void mc_vl_free(VlState *s) {
 	[s->hist[1] release];
 	[s->sky[0] release];
 	[s->sky[1] release];
+	[s->od release];
+	[s->odHist[0] release];
+	[s->odHist[1] release];
 	[s->state release];
 	[s->times release];
 	free(s);
@@ -230,7 +251,7 @@ static id<MTLTexture> target(id<MTLDevice> dev, MTLPixelFormat format, int w, in
 	MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
 	td.storageMode = MTLStorageModePrivate;
 	td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-	if (lossy) {
+	if (lossy && [dev supportsFamily:MTLGPUFamilyApple8] && format != MTLPixelFormatRG11B10Float && format != MTLPixelFormatRGB9E5Float) {
 		if (@available(macOS 15.0, *)) td.compressionType = MTLTextureCompressionTypeLossy;
 	}
 	id<MTLTexture> t = [dev newTextureWithDescriptor:td];
@@ -240,7 +261,8 @@ static id<MTLTexture> target(id<MTLDevice> dev, MTLPixelFormat format, int w, in
 
 static void pass(id<MTLCommandBuffer> cb, id<MTLTexture> out, id<MTLTexture> out1, MTLLoadAction load, id<MTLRenderPipelineState> p,
 	NSString *label, const void *params, int paramBytes, id<MTLBuffer> state, id<MTLTexture> t0, id<MTLTexture> t1,
-	id<MTLCounterSampleBuffer> times, int sample, int liveW, int liveH, id<MTLTexture> t2) {
+	id<MTLCounterSampleBuffer> times, int sample, int liveW, int liveH, id<MTLTexture> t2, id<MTLTexture> out2, int store2,
+	id<MTLTexture> t3, id<MTLTexture> t4) {
 	MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
 	if (times) {
 		rp.sampleBufferAttachments[0].sampleBuffer = times;
@@ -256,6 +278,11 @@ static void pass(id<MTLCommandBuffer> cb, id<MTLTexture> out, id<MTLTexture> out
 		rp.colorAttachments[1].texture = out1;
 		rp.colorAttachments[1].loadAction = MTLLoadActionDontCare;
 		rp.colorAttachments[1].storeAction = MTLStoreActionStore;
+	}
+	if (out2) {
+		rp.colorAttachments[2].texture = out2;
+		rp.colorAttachments[2].loadAction = MTLLoadActionDontCare;
+		rp.colorAttachments[2].storeAction = store2 ? MTLStoreActionStore : MTLStoreActionDontCare;
 	}
 	int sub = liveW > 0 && liveH > 0 && (liveW < (int) out.width || liveH < (int) out.height);
 	if (sub) {
@@ -274,6 +301,8 @@ static void pass(id<MTLCommandBuffer> cb, id<MTLTexture> out, id<MTLTexture> out
 	if (t0) [r setFragmentTexture:t0 atIndex:0];
 	if (t1) [r setFragmentTexture:t1 atIndex:1];
 	if (t2) [r setFragmentTexture:t2 atIndex:2];
+	if (t3) [r setFragmentTexture:t3 atIndex:3];
+	if (t4) [r setFragmentTexture:t4 atIndex:4];
 	[r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 	[r endEncoding];
 }
@@ -304,32 +333,39 @@ int mc_vl_render(Enc *enc, VlState *s, id<MTLTexture> color, id<MTLTexture> dept
 			s->veil[0] = s->veil[1] = nil;
 			[s->lightR release];
 			s->lightR = nil;
+			[s->od release];
+			[s->odHist[0] release];
+			[s->odHist[1] release];
+			s->odHist[0] = s->odHist[1] = nil;
+			s->odRan = 0;
 			s->raw = target(dev, MTLPixelFormatRGBA16Float, vlWidth, vlHeight, s->lossy, @"mcopt shade: VL march");
 			s->hist[0] = target(dev, MTLPixelFormatRGBA16Float, vlWidth, vlHeight, s->lossy, @"mcopt shade: VL history A");
 			s->hist[1] = target(dev, MTLPixelFormatRGBA16Float, vlWidth, vlHeight, s->lossy, @"mcopt shade: VL history B");
 			s->sky[0] = target(dev, MTLPixelFormatR8Unorm, vlWidth, vlHeight, 0, @"mcopt shade: VL sky mask A");
 			s->sky[1] = target(dev, MTLPixelFormatR8Unorm, vlWidth, vlHeight, 0, @"mcopt shade: VL sky mask B");
-			if (s->temporalFold) s->lightT = target(dev, MTLPixelFormatRGBA16Float, vlWidth, vlHeight, s->lossy, @"mcopt shade: VL light + T");
-			if (s->radial) s->lightR = target(dev, MTLPixelFormatRGBA16Float, vlWidth, vlHeight, s->lossy, @"mcopt shade: VL light + T (radial)");
-			if (s->veilBlurV) {
-				s->veil[0] = target(dev, MTLPixelFormatR16Float, (vlWidth + 3) / 4, (vlHeight + 3) / 4, 0, @"mcopt shade: VL veil A");
-				s->veil[1] = target(dev, MTLPixelFormatR16Float, (vlWidth + 3) / 4, (vlHeight + 3) / 4, 0, @"mcopt shade: VL veil B");
+			s->od = target(dev, MTLPixelFormatR16Float, vlWidth, vlHeight, 0, @"mcopt shade: VL scene dimming od");
+			if (s->temporalFold) {
+				s->odHist[0] = target(dev, MTLPixelFormatR16Float, vlWidth, vlHeight, 0, @"mcopt shade: VL scene dimming od history A");
+				s->odHist[1] = target(dev, MTLPixelFormatR16Float, vlWidth, vlHeight, 0, @"mcopt shade: VL scene dimming od history B");
+				s->lightT = target(dev, MTLPixelFormatRGBA16Float, vlWidth, vlHeight, s->lossy, @"mcopt shade: VL light + T");
 			}
 			s->veilRan = 0;
 			s->width = vlWidth;
 			s->height = vlHeight;
 			reset = 1;
 		}
-		float local[128];
+		float local[160];
 		if (paramBytes > (int) sizeof(local)) paramBytes = sizeof(local);
 		memcpy(local, params, paramBytes);
 		if (reset && paramBytes >= 38 * 4) local[37] = 1.0f;
 		params = local;
 		id<MTLCommandBuffer> cb = mc_frame_cmd(enc);
 		int air = s->shadeGridK && s->shadeGrid && paramBytes >= 89 * 4 && local[88] > 0.5f;
-		if ((flags & 1) || air) {
+		int runGrid = air && !(paramBytes >= 112 * 4 && local[111] >= 8.0f);
+		int dim = (flags & 16) != 0 && s->temporalFold && s->odHist[0] && paramBytes >= 127 * 4 && local[88] > 0.5f && local[126] != 0.0f;
+		if ((flags & 1) || runGrid) {
 			id<MTLComputeCommandEncoder> c = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
-			c.label = air ? @"mcopt shade: VL canopy + shade grid" : @"mcopt shade: VL canopy";
+			c.label = runGrid ? @"mcopt shade: VL canopy + shade grid" : @"mcopt shade: VL canopy";
 			mc_shade_bind_compute(c);
 			[c setBytes:params length:paramBytes atIndex:0];
 			if (flags & 1) {
@@ -337,11 +373,11 @@ int mc_vl_render(Enc *enc, VlState *s, id<MTLTexture> color, id<MTLTexture> dept
 				[c setBuffer:s->state offset:0 atIndex:1];
 				[c dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
 			}
-			if (air) {
+			if (runGrid) {
 				[c setComputePipelineState:s->shadeGridK];
 				[c setTexture:s->shadeGrid atIndex:0];
 				int all = paramBytes >= 112 * 4 && local[111] < 0.0f;
-				[c dispatchThreadgroups:MTLSizeMake(64 / 4, 32 / 4, all ? 64 / 4 : 64 / 16) threadsPerThreadgroup:MTLSizeMake(4, 4, 4)];
+				[c dispatchThreadgroups:MTLSizeMake(64 / 8, 32 / 8, all ? 64 : 64 / 8) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 			}
 			[c endEncoding];
 		}
@@ -358,41 +394,54 @@ int mc_vl_render(Enc *enc, VlState *s, id<MTLTexture> color, id<MTLTexture> dept
 				base = 6 * r;
 			}
 		}
-		pass(cb, s->raw, s->sky[next], MTLLoadActionDontCare, s->march, @"mcopt shade: VL march", params, paramBytes, s->state, depth, s->sky[s->cur],
-			times, base, liveW, liveH, s->shadeGrid);
+		int useAirFar = s->marchAirFar && paramBytes >= 89 * 4 && local[88] > 0.5f && local[33] < 0.5f && (((int) local[27]) & 64) != 0;
+		pass(cb, s->raw, s->sky[next], MTLLoadActionDontCare, useAirFar ? s->marchAirFar : s->march, @"mcopt shade: VL march", params, paramBytes, s->state, depth, s->sky[s->cur],
+			times, base, liveW, liveH, s->shadeGrid, s->od, dim, nil, nil);
 		if (fold) {
 			int hp = s->veilBlurV && paramBytes >= 80 * 4 && local[79] > 0.5f;
+			if (hp && !s->veil[0]) {
+				s->veil[0] = target(dev, MTLPixelFormatR16Float, (vlWidth + 3) / 4, (vlHeight + 3) / 4, 0, @"mcopt shade: VL veil A");
+				s->veil[1] = target(dev, MTLPixelFormatR16Float, (vlWidth + 3) / 4, (vlHeight + 3) / 4, 0, @"mcopt shade: VL veil B");
+				s->veilRan = 0;
+			}
 			if (hp && !s->veilRan) local[79] = 0.0f;
-			int radialOn = s->radial && s->lightR && paramBytes >= 84 * 4 && local[83] > 0.5f;
-			s->histOnly = !hp && !radialOn && paramBytes >= 89 * 4 && local[88] > 0.5f && local[54] == 0.0f;
+			int radialOn = s->radial && paramBytes >= 84 * 4 && local[83] > 0.5f;
+			if (radialOn && !s->lightR) {
+				s->lightR = target(dev, MTLPixelFormatRGBA16Float, vlWidth, vlHeight, 1, @"mcopt shade: VL light + T (radial)");
+			}
+			radialOn = radialOn && s->lightR != nil;
+			s->histOnly = !hp && !radialOn && !dim && paramBytes >= 89 * 4 && local[88] > 0.5f && local[54] == 0.0f;
 			if (s->histOnly) {
 				pass(cb, s->hist[next], nil, MTLLoadActionDontCare, s->temporal, @"mcopt shade: VL temporal", params, paramBytes, nil, s->raw,
-					s->hist[s->cur], times, base + 2, liveW, liveH, nil);
+					s->hist[s->cur], times, base + 2, liveW, liveH, nil, nil, 0, nil, nil);
 			} else {
+				if (dim && !s->odRan && local[126] > 0.0f) local[126] = -local[126];
 				pass(cb, s->hist[next], s->lightT, MTLLoadActionDontCare, s->temporalFold, @"mcopt shade: VL temporal", params, paramBytes, s->state,
-					s->raw, s->hist[s->cur], times, base + 2, liveW, liveH, s->veil[0]);
+					s->raw, s->hist[s->cur], times, base + 2, liveW, liveH, s->veil[0], s->odHist[next], dim, s->od, s->odHist[s->cur]);
 			}
+			s->odRan = dim && !s->histOnly;
 			if (hp) {
 				int qw = ((liveW > 0 ? liveW : vlWidth) + 3) / 4, qh = ((liveH > 0 ? liveH : vlHeight) + 3) / 4;
 				pass(cb, s->veil[0], nil, MTLLoadActionDontCare, s->veilDown, @"mcopt shade: VL veil", params, paramBytes, nil, s->hist[next], nil,
-					nil, 0, qw, qh, nil);
+					nil, 0, qw, qh, nil, nil, 0, nil, nil);
 				pass(cb, s->veil[1], nil, MTLLoadActionDontCare, s->veilBlurH, @"mcopt shade: VL veil blur", params, paramBytes, nil, s->veil[0], nil,
-					nil, 0, qw, qh, nil);
+					nil, 0, qw, qh, nil, nil, 0, nil, nil);
 				pass(cb, s->veil[0], nil, MTLLoadActionDontCare, s->veilBlurV, @"mcopt shade: VL veil blur", params, paramBytes, nil, s->veil[1], nil,
-					nil, 0, qw, qh, nil);
+					nil, 0, qw, qh, nil, nil, 0, nil, nil);
 			}
 			s->veilRan = hp;
 			s->radialRan = radialOn;
 			if (s->radialRan) {
 				pass(cb, s->lightR, nil, MTLLoadActionDontCare, s->radial, @"mcopt shade: VL radial", params, paramBytes, nil, s->lightT, s->hist[next],
-					nil, 0, liveW, liveH, nil);
+					nil, 0, liveW, liveH, nil, nil, 0, nil, nil);
 			}
 		} else {
 			s->histOnly = 0;
+			s->odRan = 0;
 			pass(cb, s->hist[next], nil, MTLLoadActionDontCare, s->temporal, @"mcopt shade: VL temporal", params, paramBytes, nil, s->raw,
-				s->hist[s->cur], times, base + 2, liveW, liveH, nil);
+				s->hist[s->cur], times, base + 2, liveW, liveH, nil, nil, 0, nil, nil);
 			pass(cb, color, nil, MTLLoadActionLoad, s->composite, @"mcopt shade: VL composite", params, paramBytes, s->state, s->hist[next], depth,
-				times, base + 4, 0, 0, nil);
+				times, base + 4, 0, 0, nil, nil, 0, nil, nil);
 		}
 		s->cur = next;
 		return 0;

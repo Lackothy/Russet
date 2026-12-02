@@ -40,7 +40,7 @@ public final class ShadeClouds {
 	private static final long OUT = MemoryUtil.nmemCalloc(3, 8);
 	private static final long TIMES = MemoryUtil.nmemCalloc(5, 4);
 	private static long lastNanos, lastLog;
-	private static int frame, domeFrames;
+	private static int frame, domeFrames, domeSlice;
 	private static double lastX, lastY, lastZ;
 	private static int lastDimension = -1;
 	private static int lastMode = -1;
@@ -82,7 +82,7 @@ public final class ShadeClouds {
 	private static boolean userOff;
 	private static int lastStyle = -1;
 	private static int lastChecker = -1;
-	private static float lastBase = Float.NaN, lastThickness = -1f;
+	private static float lastBase = Float.NaN, lastThickness = -1f, lastCells = -1f, lastBillows = -1f;
 	private static boolean lastDome, lastShadows;
 
 	private static boolean vanillaMask, vanillaTried;
@@ -208,11 +208,15 @@ public final class ShadeClouds {
 			boolean cells = blocky() && vanillaMask;
 			p.vanillaCells = cells;
 			if (cells) {
-				double drift = ((level.getGameTime() % (vanillaW * 400L)) + f.partialTick) * 0.03;
-				double step = Double.isNaN(lastVanillaX) ? 0.0 : drift - lastVanillaX;
+				if (!wasActive || modeChanged || longGap) lastVanillaX = Double.NaN;
+				double period = vanillaW * 12.0;
+				double step = Double.isNaN(lastVanillaX) ? 0.0 : move * 0.6 * CloudConfig.wind();
+				double drift = Double.isNaN(lastVanillaX)
+					? ((level.getGameTime() % (vanillaW * 400L)) + f.partialTick) * 0.03
+					: (lastVanillaX + step) % period;
 				lastVanillaX = drift;
 				p.vanillaX = drift;
-				p.vanillaStepX = Math.abs(step) < 4.0 ? (float) step : 0f;
+				p.vanillaStepX = (float) step;
 				p.vanillaPeriodX = vanillaW * 12.0;
 				p.vanillaPeriodZ = vanillaH * 12.0;
 			} else {
@@ -223,6 +227,10 @@ public final class ShadeClouds {
 			if (Float.compare(baseSet, lastBase) != 0 || thickness != lastThickness) modeChanged = true;
 			lastBase = baseSet;
 			lastThickness = thickness;
+			float cellK = CloudConfig.cellScale(), billowK = CloudConfig.billowScale();
+			if (cellK != lastCells || billowK != lastBillows) modeChanged = true;
+			lastCells = cellK;
+			lastBillows = billowK;
 			p.base = Float.isNaN(baseSet) ? (Float.isFinite(vanillaHeight) && vanillaHeight > 0f ? vanillaHeight + (cells ? 0f : 8f) : 200f) : baseSet;
 			p.top = p.base + thickness;
 			p.histW = hw;
@@ -235,27 +243,43 @@ public final class ShadeClouds {
 			if (domeOn && !lastDome) modeChanged = true;
 			lastDome = domeOn;
 			p.reset = snap || resized || modeChanged;
-			if (p.reset) domeFrames = 0;
+			if (p.reset) {
+				domeFrames = 0;
+				domeSlice = 0;
+			}
 			p.domeValid = domeOn && domeFrames > 0;
 			p.domeUpdates = domeFrames;
 			p.opacity = CloudConfig.userOpacity();
 			p.dev = dev;
 			p.mode = mode;
 			int domeEvery = (dev & CloudConfig.DEV_OLD_DOME) != 0 ? 4 : CloudConfig.DOME_EVERY;
-			boolean dome = (p.frame & (domeEvery - 1)) == 1;
+			int domeStep = Math.max(1, domeEvery / 4);
+			boolean domeFull = domeOn && p.reset;
+			boolean domeSliced = domeOn && !p.reset && (domeStep == 1 || (p.frame % domeStep) == 1);
 			boolean shadows = CloudConfig.shadows();
-			p.shadowUpdate = shadows && ((p.frame & 3) == 3 || p.reset || !lastShadows);
+			float shadowStr = shadows ? CloudConfig.shadowStrength() * CloudParams.smoothstep(0.04f, 0.18f, f.sky.lightDir[1]) * p.opacity : 0f;
+			p.shadowUpdate = shadows && shadowStr > 0.001f && ((p.frame & 7) == 7 || p.reset || !lastShadows);
 			lastShadows = shadows;
 			p.pack(PACKED, f, WEATHER);
-			int flags = 2 | (p.shadowUpdate ? 1 : 0) | (domeOn && (dome || p.reset) ? 4 : 0)
+			int flags = 2 | (p.shadowUpdate ? 1 : 0) | (domeFull ? 4 : domeSliced ? (4 | 128) : 0)
 				| (CloudConfig.GPU_TIMER ? 8 : 0) | ((mode & CloudConfig.MODE_STABLE) != 0 ? 16 : 0) | (cells ? 32 : 0)
 				| (mcopt.metal.shade.Live.b("mcopt.shade.cloudLean", true) ? 64 : 0);
 			if (!p.reset) {
 				if ((dev & CloudConfig.DEV_NO_SCREEN) != 0) flags &= ~2;
-				if ((dev & CloudConfig.DEV_NO_MAPS) != 0) flags &= ~(1 | 4);
+				if ((dev & CloudConfig.DEV_NO_MAPS) != 0) flags &= ~(1 | 4 | 128);
 			}
 			CloudNative.render(enc, state, MemoryUtil.memAddress(PACKED), CloudParams.SIZE, flags);
-			if ((flags & 4) != 0) domeFrames++;
+			if ((flags & 4) != 0) {
+				if ((flags & 128) != 0) {
+					if (++domeSlice >= 4) {
+						domeSlice = 0;
+						domeFrames++;
+					}
+				} else {
+					domeSlice = 0;
+					domeFrames++;
+				}
+			}
 			CloudNative.outputs(state, OUT);
 			ShadeRender.resource(RESOURCE_SHADOW, MemoryUtil.memGetAddress(OUT));
 			ShadeRender.resource(RESOURCE_DOME, MemoryUtil.memGetAddress(OUT + 8));

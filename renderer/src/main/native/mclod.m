@@ -1,4 +1,5 @@
-// Modified for Russet: mcl_mesh_tile passes the floating flag on (lodmesh.h LmIn.floating, the End).
+// Modified for Russet: mcl_mesh_tile passes the floating flag on (lodmesh.h LmIn.floating, the End); the shaders' frame, look and
+// sky LUT are bound for the draws (columns.metal compShaded).
 // Far terrain (mcopt.metal.lod, -Dmcopt.lod=true): its library and pipeline states, the column walk (a compute dispatch in
 // the pre command buffer) and its composite (one draw into the level's open render encoder). Only called with -Dmcopt.lod;
 // the backend's own paths never reach it. Composite pipeline states are made per attachment layout of the encoder they
@@ -8,6 +9,11 @@
 #include "lodmesh.h"
 
 #define LOD_MAX_LAYOUTS 8
+
+// lodseam.m: -Dmcopt.lod.taa's history texture and constants for the mesh's fragment stage (0 / nil without the flag)
+// Russet: Russet Shaders' globals for far terrain drawn with their light (mcshade.m; no-ops while they aren't set up)
+void mc_shade_bind_sky_lut(id<MTLRenderCommandEncoder> r);
+void mc_shade_bind_frame_look_gpu(id<MTLRenderCommandEncoder> r);
 
 extern int gSeamTaaOn;
 extern id<MTLTexture> gSeamTaaHist;
@@ -271,6 +277,8 @@ int mcl_cols_composite(LodCols *l, Enc *enc, int gbuffer, const void *frame, int
 	[r setFragmentBuffer:palette offset:0 atIndex:28];
 	[r setFragmentTexture:atlas atIndex:20];
 	[r setFragmentSamplerState:l->atlasSampler atIndex:14];
+	mc_shade_bind_sky_lut(r);
+	mc_shade_bind_frame_look_gpu(r);
 	[r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
 	[r popDebugGroup];
 	return 0;
@@ -447,6 +455,8 @@ int mcl_mesh_draw(LodCols *l, Enc *enc, int gbuffer, const void *comp, int compL
 	[r setVertexBuffer:geom offset:0 atIndex:28];
 	[r setVertexBuffer:crowns offset:0 atIndex:29];
 	[r setVertexBytes:meshFrame length:meshFrameLength atIndex:30];
+	mc_shade_bind_sky_lut(r);
+	mc_shade_bind_frame_look_gpu(r);
 	[r setRenderPipelineState:pso];
 	[r setCullMode:MTLCullModeBack];
 	[r setVertexBuffer:inst offset:0 atIndex:23];

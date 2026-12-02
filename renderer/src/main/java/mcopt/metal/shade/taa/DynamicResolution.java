@@ -29,13 +29,19 @@ public final class DynamicResolution {
 	}
 	private static final boolean USER_MIN = System.getProperty("mcopt.shade.scaleMin") != null;
 	private static final double HOLD_FIXED = TaaConfig.clamp(floatProp("mcopt.shade.drsFixed", 0.5f), 0f, 0.9f);
+	private static final float SPAN_WEIGHT = TaaConfig.clamp(floatProp("mcopt.shade.drsSpanWeight", 0.75f), 0f, 1f);
+
+	static float spanWeight() {
+		return mcopt.metal.shade.Live.f("mcopt.shade.drsSpanWeight", SPAN_WEIGHT, 0f, 1f);
+	}
 
 	private final float min, max;
 	private int fps;
 	private double targetSeconds;
 	private float scale;
 	private double average, lastEnd;
-	private int samples, sinceChange, skip, pinned;
+	private int samples, sinceChange, skip, pinned, outlierStreak;
+	private volatile boolean paused;
 	private long statusStart;
 	private int statusFrames, statusChanges;
 	private float statusMin = Float.MAX_VALUE, statusMax;
@@ -78,16 +84,39 @@ public final class DynamicResolution {
 		return this.average * 1e3;
 	}
 
+	public void setPaused(boolean paused) {
+		if (paused && !this.paused) {
+			this.skip = Math.max(this.skip, IN_FLIGHT + 2);
+		} else if (!paused && this.paused) {
+			this.skip = Math.max(this.skip, IN_FLIGHT + 2);
+			this.outlierStreak = 0;
+			this.statusStart = 0;
+			this.statusFrames = 0;
+			this.statusChanges = 0;
+			this.statusMin = Float.MAX_VALUE;
+			this.statusMax = 0f;
+		}
+		this.paused = paused;
+	}
+
 	public void frame(double gpuStart, double gpuEnd) {
 		if (!(gpuEnd > 0) || !(gpuStart > 0) || gpuEnd < gpuStart) return;
 		double busy = gpuEnd - Math.max(gpuStart, this.lastEnd);
 		this.lastEnd = Math.max(this.lastEnd, gpuEnd);
-		if (busy <= 0 || busy > 0.5) return;
+		if (this.paused || busy <= 0 || busy > 0.5) return;
+		double span = gpuEnd - gpuStart;
+		float sw = spanWeight();
+		double sample = sw > 0f && span <= 0.5 ? Math.max(busy, span * sw) : busy;
 		if (this.skip > 0) {
 			this.skip--;
 			return;
 		}
-		this.average = this.samples == 0 ? busy : this.average + (busy - this.average) / AVERAGE_FRAMES;
+		if (this.samples >= 4 && sample > Math.max(this.average * 2.5, 0.035)) {
+			if (++this.outlierStreak < 3) return;
+		} else {
+			this.outlierStreak = 0;
+		}
+		this.average = this.samples == 0 ? sample : this.average + (sample - this.average) / AVERAGE_FRAMES;
 		this.samples++;
 	}
 

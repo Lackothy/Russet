@@ -35,7 +35,7 @@ public final class CloudConfig {
 	public static final float SHADOW_EXTENT = clamp(floatProperty("mcopt.shade.clouds.shadowExtent", 1024f), 256f, 4096f);
 	public static final boolean DOME = flag("mcopt.shade.clouds.dome", true);
 	public static volatile int DOME_STEPS = clampInt(Integer.getInteger("mcopt.shade.clouds.domeSteps", new int[] {8, 10, 12, 16}[TIER]), 4, 64);
-	public static final int DOME_W = 128, DOME_H = 64;
+	public static final int DOME_W = 256, DOME_H = 128;
 	public static volatile int DOME_EVERY = Integer.getInteger("mcopt.shade.clouds.domeEvery", TIER <= 1 ? 8 : 4) >= 8 ? 8 : 4;
 	public static final boolean CIRRUS = flag("mcopt.shade.clouds.cirrus", true);
 	public static final boolean BLOCKY = System.getProperty("mcopt.shade.clouds.style", "volumetric").trim().equalsIgnoreCase("blocky");
@@ -51,6 +51,10 @@ public final class CloudConfig {
 	public static final long SEED = Long.getLong("mcopt.shade.clouds.seed", 0L);
 	public static final float DENSITY = clamp(floatProperty("mcopt.shade.clouds.density", 1f), 0.1f, 10f);
 	public static final float DETAIL = clamp(floatProperty("mcopt.shade.clouds.detail", 1f), 0f, 3f);
+	static final float CELL_SCALE = 1.6f, BILLOW_SCALE = 1.3f, EDGE = 1.2f, SIGMA_SCALE = 1.3f, ALTO = 1f, ALTO_ABOVE = 600f, ALTO_THICKNESS = 40f,
+		ALTO_SIGMA = 0.035f, PHOTON_LIGHT = 0.5f;
+	static final float ALTO_CELLS = 4f, ALTO_SOFT = 0.6f, ALTO_ROWS = 0.8f, ALTO_COVER = 0.8f, DT_MAX = 24f, HORIZON_AP = 0.6f;
+	static final float FAR_LIGHT_MIP = 4f, FAR_LIGHT_GAIN = 1.5f;
 	public static final float ALTITUDE_SCALE = clamp(floatProperty("mcopt.shade.clouds.altitudeScale", 4f), 0f, 50f);
 	public static final int MAX_AGE = maxAge(CHECKER);
 
@@ -63,11 +67,15 @@ public final class CloudConfig {
 	}
 
 	public static float detail() {
+		if (System.getProperty("mcopt.shade.clouds.detail") == null && mcopt.metal.shade.Look2.k("clouds") > 0f)
+			return mcopt.metal.shade.Look2.v("cloudDetail", 1.5f, 0f, 3f);
 		return Live.f("mcopt.shade.clouds.detail", DETAIL, 0f, 3f);
 	}
 
 	public static float base() {
-		return Live.f("mcopt.shade.clouds.base", BASE);
+		float b = Live.f("mcopt.shade.clouds.base", BASE);
+		if (Float.isNaN(b) && !ShadeClouds.blocky() && mcopt.metal.shade.Look2.k("clouds") > 0f) b = mcopt.metal.shade.Look2.v("cloudBase", 380f, 100f, 2000f);
+		return b;
 	}
 
 	public static float thickness() {
@@ -144,6 +152,78 @@ public final class CloudConfig {
 
 	public static float userCirrus() {
 		return Live.f("mcopt.shade.user.cirrusAmount", 1f, 0f, 2f);
+	}
+
+	public static float cellScale() {
+		return Math.max(0.5f, Math.min(3f, Live.f("mcopt.shade.clouds.cellScale", CELL_SCALE, 0.5f, 3f) / Live.f("mcopt.shade.clouds.size", 1f, 0.4f, 2f)));
+	}
+
+	public static float billowScale() {
+		return Live.f("mcopt.shade.clouds.billowScale", BILLOW_SCALE, 0.5f, 3f);
+	}
+
+	public static float edge() {
+		return Live.f("mcopt.shade.clouds.edge", EDGE, 0.5f, 3f);
+	}
+
+	public static float photonLight() {
+		return Live.f("mcopt.shade.clouds.photonLight", PHOTON_LIGHT, 0f, 1f);
+	}
+
+	public static float sigmaScale() {
+		return Live.f("mcopt.shade.clouds.sigmaScale", SIGMA_SCALE, 0.25f, 4f);
+	}
+
+	public static float alto() {
+		return Live.f("mcopt.shade.clouds.alto", ALTO, 0f, 2f);
+	}
+
+	public static float altoDay() {
+		return Live.f("mcopt.shade.clouds.altoDay", -1f, -1f, 1f);
+	}
+
+	public static float altoAbove() {
+		return Live.f("mcopt.shade.clouds.altoAbove", ALTO_ABOVE, 50f, 1500f);
+	}
+
+	public static float altoThickness() {
+		return Live.f("mcopt.shade.clouds.altoThickness", ALTO_THICKNESS, 10f, 200f);
+	}
+
+	public static float altoCells() {
+		return Live.f("mcopt.shade.clouds.altoCells", ALTO_CELLS, 1f, 16f);
+	}
+
+	public static float altoSoft() {
+		return Live.f("mcopt.shade.clouds.altoSoft", ALTO_SOFT, 0.2f, 2f);
+	}
+
+	public static float altoRows() {
+		return Live.f("mcopt.shade.clouds.altoRows", ALTO_ROWS, 0f, 1f);
+	}
+
+	public static float altoCover() {
+		return Live.f("mcopt.shade.clouds.altoCover", ALTO_COVER, 0f, 1f);
+	}
+
+	public static float dtMax() {
+		return Live.f("mcopt.shade.clouds.dtMax", DT_MAX, 8f, 96f);
+	}
+
+	public static float horizonAp() {
+		return Live.f("mcopt.shade.clouds.horizonAp", HORIZON_AP, 0f, 1f);
+	}
+
+	public static float farLightMip() {
+		return Live.f("mcopt.shade.clouds.farLightMip", FAR_LIGHT_MIP, 0f, 6f);
+	}
+
+	public static float farLightGain() {
+		return Live.f("mcopt.shade.clouds.farLightGain", FAR_LIGHT_GAIN, 0.5f, 3f);
+	}
+
+	public static float altoSigma() {
+		return Live.f("mcopt.shade.clouds.altoSigma", ALTO_SIGMA, 0.01f, 1f);
 	}
 	public static final int DEBUG = Integer.getInteger("mcopt.shade.clouds.debug", 0);
 	public static final boolean LEAN = flag("mcopt.shade.clouds.lean", true);

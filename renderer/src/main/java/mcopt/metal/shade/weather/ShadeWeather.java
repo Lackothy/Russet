@@ -1,5 +1,5 @@
 // Modified for Russet: follows Shade.INSTALLED (the shaders loaded, as they can be switched while the game runs) where it read Shade.ENABLED;
-// the preset's defaults read again with it (reread).
+// the preset's defaults read again with it (reread); the flash's share for Russet's glow (afterglow).
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -61,9 +61,17 @@ public final class ShadeWeather {
 
 	static float wetness, puddles, snow, rain;
 	static float windAngle, slant, gust, snowfall;
+	private static double windEase;
+	private static long windNanos;
+
+	public static float windAngle() {
+		return windAngle;
+	}
 	static float snowFloor = -1e4f, rainTop = 1e4f;
 	static final float[] flashDir = {0f, 1f, 0f};
 	static float flash;
+	/** Russet: this frame's flash as a share of its full strength, 0..1 (WeatherFrame's afterglow). */
+	static float afterglow;
 
 	private ShadeWeather() {
 	}
@@ -134,7 +142,12 @@ public final class ShadeWeather {
 		float forceSnow = Live.f("mcopt.shade.snowAmount", FORCE_SNOW);
 		if (forceSnow >= 0f) snow = Math.min(forceSnow, 1f);
 		double h = Math.sin(dayIndex * 12.9898 + 78.233) * 43758.5453;
-		windAngle = (float) ((h - Math.floor(h)) * Math.PI * 2 + 0.35 * Math.sin(seconds / 97.0));
+		double target = (h - Math.floor(h)) * Math.PI * 2 + 0.35 * Math.sin(seconds / 97.0);
+		long now = System.nanoTime();
+		if (windNanos == 0) windEase = target;
+		else windEase += Math.IEEEremainder(target - windEase, Math.PI * 2) * (1 - Math.exp(-Math.min(1.0, (now - windNanos) / 1e9) / 6.0));
+		windNanos = now;
+		windAngle = (float) windEase;
 		gust = (float) (0.5 + 0.5 * Math.sin(seconds * 0.71) * Math.sin(seconds * 0.23 + 1.3));
 		slant = rainSlant() ? (0.12f + 0.22f * thunder) * (0.75f + 0.5f * gust) : 0f;
 	}
@@ -149,6 +162,10 @@ public final class ShadeWeather {
 
 	static boolean rainSlant() {
 		return SLANT && Live.b("mcopt.shade.rainSlant", true);
+	}
+
+	public static float afterglow() {
+		return lightning() ? afterglow : 0f;
 	}
 
 	static boolean lightning() {

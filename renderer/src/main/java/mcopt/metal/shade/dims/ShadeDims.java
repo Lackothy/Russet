@@ -1,5 +1,4 @@
-// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs, and not where the Soft
-// style draws the Nether and the End (ShadeSoft.DIMS).
+// Modified for Russet: only while the shaders draw (Shade.on), as they can be switched while the game runs.
 /*
  * Copyright 2026 mcopt-shade contributors
  *
@@ -101,7 +100,7 @@ public final class ShadeDims {
 	static final boolean NETHER_VANILLA_AT_PERFORMANCE = false;
 
 	public static boolean on() {
-		return DimsConfig.DIMS && mcopt.metal.shade.Shade.on() && !paused() && !mcopt.metal.shade.ShadeSoft.DIMS;
+		return DimsConfig.DIMS && mcopt.metal.shade.Shade.on() && !paused();
 	}
 
 	static final float NETHER_VIEW = DimsConfig.floatFlag("mcopt.shade.netherView", 0f, 0f, 100f);
@@ -235,7 +234,7 @@ public final class ShadeDims {
 			float target = t < 0.05f ? 1f : t < 0.3f ? 0.6f : 0f;
 			cold = snap ? target : cold + (target - cold) * (1f - (float) Math.exp(-8f * Math.max(dt, 0f) / 6f));
 		}
-		long day = Math.floorDiv(level.getDefaultClockTime() + 6000L, 24000L);
+		long day = Math.floorDiv(level.getDefaultClockTime() - 6000L, 24000L);
 		float chance = mcHash(day) < 0.35f ? 1f : 0f;
 		float want = switch (DimsConfig.aurora()) {
 			case 2 -> 1f;

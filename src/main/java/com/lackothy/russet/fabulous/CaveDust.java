@@ -44,8 +44,10 @@ public final class CaveDust {
                 || level.getBiome(pos).is(Biomes.LUSH_CAVES)) {
                 continue;
             }
+            Glow.dustPending = true;
             level.addParticle(ParticleTypes.WHITE_ASH, pos.getX() + RANDOM.nextDouble(), pos.getY() + RANDOM.nextDouble(),
                 pos.getZ() + RANDOM.nextDouble(), 0, 0, 0);
+            Glow.dustPending = false;
         }
     }
 }
